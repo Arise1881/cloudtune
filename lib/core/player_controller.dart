@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_backend.dart';
@@ -82,6 +83,8 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   Timer? _sleepTimer;
   DateTime? _sleepEndsAt;
+  Timer? _inactivityTimer;
+  static const Duration _inactivityLimit = Duration(minutes: 10);
 
   /// Kalan uyku süresi; zamanlayıcı kapalıysa null.
   Duration? get sleepRemaining {
@@ -1028,6 +1031,42 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   /// Kitaplıktaki beğeni değişirse bildirim kontrolünü yeniden yayınla.
   void _onLibraryChanged() => _broadcast();
 
+  void _syncInactivityTimer() {
+    final active = _player.playing ||
+        _loading ||
+        _opening ||
+        _advancing ||
+        _recovering;
+    if (active) {
+      _inactivityTimer?.cancel();
+      _inactivityTimer = null;
+      return;
+    }
+    _inactivityTimer ??= Timer(_inactivityLimit, () {
+      _inactivityTimer = null;
+      unawaited(_forceStopDueToInactivity());
+    });
+  }
+
+  Future<void> _forceStopDueToInactivity() async {
+    if (_player.playing ||
+        _loading ||
+        _opening ||
+        _advancing ||
+        _recovering) {
+      return;
+    }
+    try {
+      await _player.pause();
+    } catch (_) {}
+    try {
+      await stop();
+    } catch (_) {}
+    try {
+      await SystemNavigator.pop();
+    } catch (_) {}
+  }
+
   void _broadcast() {
     final track = current;
     final liked = track != null && Library.instance.isLiked(track.id);
@@ -1074,6 +1113,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       errorCode: _error == null ? null : _errorCode(_error),
       errorMessage: errorMessage,
     ));
+    _syncInactivityTimer();
     notifyListeners();
   }
 
