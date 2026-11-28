@@ -835,7 +835,6 @@ class _AddTrackSheetState extends State<_AddTrackSheet> {
               width: 44,
               height: 44,
               memCacheWidth: 88,
-              memCacheHeight: 88,
               fadeInDuration: Duration.zero,
               fadeOutDuration: Duration.zero,
               fit: BoxFit.cover,

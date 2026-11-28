@@ -1332,7 +1332,6 @@ class _RoomPageState extends State<RoomPage>
                     width: 136,
                     height: 136,
                     memCacheWidth: 272,
-                    memCacheHeight: 272,
                     fadeInDuration: Duration.zero,
                     fadeOutDuration: Duration.zero,
                     fit: BoxFit.cover,

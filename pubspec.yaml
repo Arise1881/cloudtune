@@ -1,7 +1,7 @@
 name: cloudtune
 description: CloudTune - açık kaynak, YouTube destekli müzik çalar.
 publish_to: "none"
-version: 3.0.75+275
+version: 3.0.76+276
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

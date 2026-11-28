@@ -111,7 +111,6 @@ class CoverImage extends StatelessWidget {
     if (candidates.isEmpty) return _error(Icons.music_note);
     final ratio = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
     final cacheWidth = width.isFinite ? (width * ratio).round() : null;
-    final cacheHeight = height.isFinite ? (height * ratio).round() : null;
 
     Widget buildAt(int i) {
       final u = candidates[i];
@@ -122,7 +121,8 @@ class CoverImage extends StatelessWidget {
         width: width,
         height: height,
         memCacheWidth: cacheWidth,
-        memCacheHeight: cacheHeight,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
         fit: fit,
         placeholder: (_, __) => _placeholder(),
         errorWidget: (_, __, ___) =>

@@ -170,7 +170,6 @@ class _Header extends StatelessWidget {
                     imageUrl: cover!,
                     fit: BoxFit.cover,
                     memCacheWidth: 264,
-                    memCacheHeight: 264,
                     fadeInDuration: Duration.zero,
                     fadeOutDuration: Duration.zero,
                     errorWidget: (_, __, ___) =>

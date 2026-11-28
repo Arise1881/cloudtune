@@ -591,31 +591,55 @@ class UpdateService extends ChangeNotifier with WidgetsBindingObserver {
       _installedBuild = info.versionCode;
     }
     notifyListeners();
-    unawaited(_relaunchSelf());
+    unawaited(_relaunchSelf(preferSystemPath: true));
     return 'Güncelleme kuruldu. CloudTune yeniden başlatılıyor...';
   }
 
-  Future<void> _relaunchSelf() async {
+  Future<void> _relaunchSelf({bool preferSystemPath = false}) async {
     var started = false;
     final exe = Platform.resolvedExecutable;
-    try {
-      await Process.start(
-        exe,
-        const <String>[],
-        mode: ProcessStartMode.detached,
-        workingDirectory: File(exe).parent.path,
-      );
-      started = true;
-    } catch (_) {}
-    if (!started) {
+
+    Future<bool> tryStart(String command, List<String> args,
+        {String? workingDirectory}) async {
       try {
         await Process.start(
-          'cloudtune',
-          const <String>[],
+          command,
+          args,
           mode: ProcessStartMode.detached,
+          workingDirectory: workingDirectory,
         );
-        started = true;
-      } catch (_) {}
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (preferSystemPath && Platform.isLinux) {
+      const systemCandidates = <String>[
+        '/usr/bin/cloudtune',
+        '/usr/share/cloudtune/cloudtune',
+      ];
+      for (final candidate in systemCandidates) {
+        if (File(candidate).existsSync()) {
+          started = await tryStart(candidate, const <String>[],
+              workingDirectory: File(candidate).parent.path);
+          if (started) break;
+        }
+      }
+      if (!started) {
+        started = await tryStart('cloudtune', const <String>[]);
+      }
+    }
+
+    if (!started) {
+      started = await tryStart(
+        exe,
+        const <String>[],
+        workingDirectory: File(exe).parent.path,
+      );
+    }
+    if (!started && !(preferSystemPath && Platform.isLinux)) {
+      started = await tryStart('cloudtune', const <String>[]);
     }
     if (!started) {
       try {

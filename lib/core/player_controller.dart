@@ -434,25 +434,18 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         code = 'offline';
       }
     } catch (_) {}
-    // Radyo modunda hata "completed" üretmediği için kuyruk duruyordu.
-    // Tekrar ve radyo açıksa sessiz kalmak yerine sonraki parçaya geç.
-    final skipForRadio = _radioUsable &&
-        _repeatMode == RepeatMode.off &&
-        _queue.length > 1 &&
-        !_isStale(transition, generation);
     _loading = false;
-    _error = skipForRadio ? null : code;
-    _errorDetail = skipForRadio ? null : resolveError?.toString();
+    _error = code;
+    _errorDetail = resolveError?.toString();
     unawaited(RepairBot.instance.reportEvent('playback_alternative_failed', {
       'video_id': track.id,
       'blocked': blocked,
       'code': code,
-      'radio_skip': skipForRadio,
+      'radio_skip': false,
       'error': resolveError?.toString(),
     }));
     _broadcast();
     notifyListeners();
-    if (skipForRadio) unawaited(_advance(auto: true));
   }
 
   Future<Uri> _resolveTrack(Track track) async {

@@ -1643,7 +1643,6 @@ class _ArtCard extends StatelessWidget {
                 width: width,
                 height: width,
                 memCacheWidth: (width * 2).round().clamp(64, 512),
-                memCacheHeight: (width * 2).round().clamp(64, 512),
                 fadeInDuration: Duration.zero,
                 fadeOutDuration: Duration.zero,
                 fit: BoxFit.cover,

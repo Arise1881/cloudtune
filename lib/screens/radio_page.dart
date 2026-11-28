@@ -163,7 +163,6 @@ class _RadioPageState extends State<RadioPage> {
               width: 40,
               height: 40,
               memCacheWidth: 80,
-              memCacheHeight: 80,
               fadeInDuration: Duration.zero,
               fadeOutDuration: Duration.zero,
               fit: BoxFit.cover,

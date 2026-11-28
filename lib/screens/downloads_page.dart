@@ -305,7 +305,6 @@ class DownloadsPage extends StatelessWidget {
         width: 48,
         height: 48,
         memCacheWidth: 96,
-        memCacheHeight: 96,
         fadeInDuration: Duration.zero,
         fadeOutDuration: Duration.zero,
         fit: BoxFit.cover,
