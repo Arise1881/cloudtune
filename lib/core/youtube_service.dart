@@ -1224,6 +1224,14 @@ class YoutubeService {
     clearSearchCache();
   }
 
+  /// Cold-start: visitorData and basic client state warmed up so first play
+  /// resolve is less likely to hit cold network/InnerTube edge cases.
+  Future<void> warmup() async {
+    try {
+      await _visitorDataFor('jNQXAC9IVRw').timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
   /// Aynı parçanın çözümünü paylaşır: arka plandaki prefetch ile kullanıcı
   /// dokunması aynı future'ı bekler. İkinci YouTube isteği açılmaz.
   Future<Uri> uriFor(String id, {bool priority = false}) {

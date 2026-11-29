@@ -150,6 +150,7 @@ class _RadioPageState extends State<RadioPage> {
       );
     }
     return ListView.separated(
+              cacheExtent: 600,
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(bottom: 16),
       itemCount: list.length,

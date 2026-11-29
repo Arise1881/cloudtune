@@ -125,6 +125,7 @@ class CoverImage extends StatelessWidget {
         fadeInDuration: Duration.zero,
         fadeOutDuration: Duration.zero,
         filterQuality: FilterQuality.low,
+        useOldImageOnUrlChange: true,
         fit: fit,
         placeholder: (_, __) => _placeholder(),
         errorWidget: (_, __, ___) =>
@@ -132,9 +133,11 @@ class CoverImage extends StatelessWidget {
       );
     }
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: buildAt(0),
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: buildAt(0),
+      ),
     );
   }
 }

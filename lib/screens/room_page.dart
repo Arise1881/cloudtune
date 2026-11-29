@@ -748,6 +748,7 @@ class _RoomPageState extends State<RoomPage>
         SizedBox(
           height: 76,
           child: ListView.separated(
+              cacheExtent: 600,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 4),
             itemCount: members.length,
@@ -1021,6 +1022,7 @@ class _RoomPageState extends State<RoomPage>
         SizedBox(
           height: 220,
           child: ListView.separated(
+              cacheExtent: 600,
             padding: const EdgeInsets.symmetric(horizontal: 4),
             itemCount: room.queue.length,
             separatorBuilder: (_, __) => const SizedBox(height: 8),
@@ -1098,6 +1100,7 @@ class _RoomPageState extends State<RoomPage>
                       child: Text('Henüz mesaj yok.',
                           style: TextStyle(color: AppPalette.textFaint)))
                   : ListView.builder(
+              cacheExtent: 600,
                       controller: _chatScroll,
                       itemCount: room.chat.length,
                       itemBuilder: (context, i) {
@@ -1294,6 +1297,7 @@ class _RoomPageState extends State<RoomPage>
             : SizedBox(
                 height: 180,
                 child: ListView.separated(
+              cacheExtent: 600,
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   itemCount: tracks.length,

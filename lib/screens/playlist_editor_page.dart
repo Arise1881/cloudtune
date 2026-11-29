@@ -606,6 +606,7 @@ class _PlaylistEditorPageState extends State<PlaylistEditorPage> {
                     ),
                   )
                 : ReorderableListView.builder(
+              cacheExtent: 600,
                     padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
                     itemCount: _tracks.length,
                     onReorderItem: _reorder,
@@ -823,6 +824,7 @@ class _AddTrackSheetState extends State<_AddTrackSheet> {
       return const Center(child: Text('Eklenecek parça bulunamadı.'));
     }
     return ListView.separated(
+              cacheExtent: 600,
       itemCount: tracks.length,
       separatorBuilder: (_, __) => const Divider(height: 1),
       itemBuilder: (context, index) {

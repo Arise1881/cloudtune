@@ -1079,6 +1079,7 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
           ListView.separated(
+              cacheExtent: 600,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: history.length,
@@ -1275,6 +1276,7 @@ class _HomePageState extends State<HomePage> {
           SizedBox(
             height: 88,
             child: ListView.separated(
+              cacheExtent: 600,
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               itemCount: seeds.length,
@@ -1343,6 +1345,7 @@ class _HomePageState extends State<HomePage> {
         SizedBox(
           height: 104,
           child: ListView.separated(
+              cacheExtent: 600,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             itemCount: seeds.length,
@@ -1478,6 +1481,7 @@ class _HistoryStrip extends StatelessWidget {
         SizedBox(
           height: 190,
           child: ListView.separated(
+              cacheExtent: 600,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             itemCount: history.length,
@@ -1541,6 +1545,7 @@ class _SavedStrip extends StatelessWidget {
         SizedBox(
           height: 190,
           child: ListView.separated(
+              cacheExtent: 600,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             itemCount: tracks.length,
@@ -1595,6 +1600,7 @@ class _Section extends StatelessWidget {
               // feed'ler ses motoru tamponunu boşa tüketmesin.
               onTracks?.call(tracks);
               return ListView.separated(
+              cacheExtent: 600,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 itemCount: tracks.length,

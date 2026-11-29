@@ -18,6 +18,7 @@ import 'core/settings_service.dart';
 import 'core/test_tracks.dart';
 import 'core/theme_state.dart';
 import 'core/update_service.dart';
+import 'core/youtube_service.dart';
 import 'l10n/app_strings.dart';
 import 'screens/room_page.dart';
 import 'ui/home_page.dart';
@@ -61,6 +62,7 @@ Future<void> main() async {
 
   unawaited(UpdateService.instance.init());
   unawaited(RepairBot.start());
+  unawaited(YoutubeService.instance.warmup());
 
   runApp(const CloudTuneApp());
 }

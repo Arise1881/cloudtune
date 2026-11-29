@@ -461,6 +461,17 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     }));
     _broadcast();
     notifyListeners();
+    // Cold-start/temporary resolve failures: one delayed retry for same track.
+    // No auto-skip - only retries same selection.
+    if (retry && code != 'offline' && !_isStale(transition, generation)) {
+      final idx = _index;
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (_isStale(transition, generation)) return;
+        if (current?.id != track.id || _index != idx) return;
+        if (_player.playing) return;
+        await _playAt(idx, resumeAt: resumeAt, retry: false);
+      });
+    }
   }
 
   Future<Uri> _resolveTrack(Track track) async {
@@ -590,6 +601,30 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _broadcast();
     if (status == PlaybackStatus.completed && !_opening && !_loading) {
       unawaited(_advance(auto: true));
+      return;
+    }
+    // Safety net: some backends emit idle on source error without errorStream.
+    if (status == PlaybackStatus.idle &&
+        !_opening &&
+        !_loading &&
+        !_recovering &&
+        _error == null &&
+        current != null &&
+        !_player.playing) {
+      final now = DateTime.now();
+      if (now.difference(_lastRecovery) >= const Duration(seconds: 4)) {
+        _lastRecovery = now;
+        _recovering = true;
+        final track = current!;
+        unawaited(() async {
+          try {
+            YoutubeService.instance.dropUri(track.id);
+            await _playAt(_index, resumeAt: _player.position, retry: true);
+          } finally {
+            _recovering = false;
+          }
+        }());
+      }
     }
   }
 
@@ -744,7 +779,10 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     if (now.difference(_lastRecovery) < const Duration(seconds: 4)) return;
     _lastRecovery = now;
     _recovering = true;
+    final track = current!;
     try {
+      // Drop cached URI - 403/expired URL must not be reused on recovery.
+      YoutubeService.instance.dropUri(track.id);
       await _playAt(_index, resumeAt: _player.position, retry: true);
     } finally {
       _recovering = false;

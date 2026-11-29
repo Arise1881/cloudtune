@@ -6,6 +6,7 @@ import 'package:cloudtune/core/app_palette.dart';
 import '../core/models.dart';
 import '../core/player_controller.dart';
 import '../core/theme_state.dart';
+import '../ui/cover_image.dart';
 import '../ui/track_tile.dart';
 import 'playlist_editor_page.dart';
 
@@ -87,6 +88,7 @@ class _ArtistPageState extends State<ArtistPage> {
           final cover = widget.seedTrack?.thumb ??
               (tracks.isNotEmpty ? tracks.first.thumb : null);
           return ListView.builder(
+              cacheExtent: 600,
             padding: const EdgeInsets.only(bottom: 24),
             itemCount: tracks.isEmpty ? 2 : tracks.length + 1,
             itemBuilder: (context, i) {
@@ -168,6 +170,7 @@ class _Header extends StatelessWidget {
                 ? Icon(Icons.person, size: 64, color: accent)
                 : CachedNetworkImage(
                     imageUrl: cover!,
+                    cacheKey: '${cover!}#${CoverImage.epoch}',
                     fit: BoxFit.cover,
                     memCacheWidth: 264,
                     fadeInDuration: Duration.zero,
