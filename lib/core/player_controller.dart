@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -27,7 +28,12 @@ enum RepeatMode { off, all, one }
 class PlayerController extends BaseAudioHandler with ChangeNotifier {
   static final PlayerController instance = PlayerController._();
 
-  Future<void> initAudioSession() async {}
+  Future<void> initAudioSession() async {
+    try {
+      final session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.music());
+    } catch (_) {}
+  }
 
   PlayerController._() {
     // Linux'ta just_audio'nun native implementasyonu yok: MissingPluginException
