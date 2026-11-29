@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
-
 /// YouTube kapaklarını listeler için küçük varyanta indirger.
 /// `hqdefault`/`maxresdefault` gibi dosyalar 480–1280 px; 48–64 px'lik
 /// tile'larda aynı görsel `mqdefault` (320x180) ile yüklenir. Mobil veride
