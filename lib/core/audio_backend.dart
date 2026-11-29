@@ -56,14 +56,17 @@ abstract class AudioBackend {
   }
 
   /// Dokunmadan önce görünen parçanın ilk saniyesini arka planda tamponlar.
+  /// `true`: parça tamponlandı ya da hazırlığı sürüyor (tekrar deneme gerekmez).
+  /// `false`: hazırlık planlanamadı/boş tampon; URI tazelenip bir kez denenebilir.
   /// Varsayılan olarak desteklenmez; platform motoru hazırlık yapabilirse
   /// geçersiz kılar.
-  Future<void> prepare(
+  Future<bool> prepare(
     Uri uri, {
     required Map<String, String> headers,
     Duration? initialPosition,
     Object? tag,
-  }) async {}
+    String? poolKey,
+  }) async => false;
 
   /// Hazırlanmış parça dokunulduysa tamponu sıfırlamadan çalar. `false`
   /// dönerse normal [openAndPlay] yolu kullanılır.
@@ -72,6 +75,7 @@ abstract class AudioBackend {
     required Map<String, String> headers,
     Duration? initialPosition,
     Object? tag,
+    String? poolKey,
   }) async =>
       false;
 
@@ -262,14 +266,19 @@ class JustAudioBackend implements AudioBackend {
   /// Görünen parçanın ilk saniyesini ayrı bir motorla arka planda tamponlar.
   /// Mikrofon sessiz tutulur; kullanıcı dokunana kadar duyulmaz.
   @override
-  Future<void> prepare(
+  Future<bool> prepare(
     Uri uri, {
     required Map<String, String> headers,
     Duration? initialPosition,
     Object? tag,
+    String? poolKey,
   }) async {
-    final key = _prepareKey(uri, initialPosition);
-    if (_pool.containsKey(key) || _preparing.contains(key)) return;
+    // URI, her çözümde yeniden imzalanabiliyor. Havuz anahtarı parça ID'si
+    // ise dokunma anında imza değişse bile tampon bulunur.
+    final key = poolKey ?? _prepareKey(uri, initialPosition);
+    // Havuzda/devam eden hazırlıkta olan parça zaten hızlı açılır; "başarısız"
+    // sayıp URI'yi düşürmek gereksiz ağ trafiği ve 403 riski yaratıyordu.
+    if (_pool.containsKey(key) || _preparing.contains(key)) return true;
     final now = DateTime.now();
     for (final entry in _preparedAt.entries.toList(growable: false)) {
       if (now.difference(entry.value) <= _preparedTtl) continue;
@@ -280,11 +289,19 @@ class JustAudioBackend implements AudioBackend {
         _preparedAt.remove(entry.key);
       }
     }
-    // Havuz dolunca eski hazırlıkları atma: kullanıcı genelde ilk gördüğü
-    // kartlara dokunur, onların tamponunu korumak gecikmeyi asıl düşürüyor.
-    if (_pool.length >= _maxPrepared || _preparing.length >= _maxPrepared) {
-      return;
+    // Havuz doluysa en eski tamponu atıp yeni parçaya yer aç. Aksi halde
+    // feed'den gelen ilk 10 kart havuzu kilitliyor, çalınan parçanın
+    // sıradaki parçası hiçbir zaman hazırlanamıyordu.
+    if (_pool.length >= _maxPrepared) {
+      final candidates = _preparedAt.entries
+          .where((entry) => _pool[entry.key] != null)
+          .toList(growable: false)
+        ..sort((a, b) => a.value.compareTo(b.value));
+      if (candidates.isNotEmpty) {
+        _dropPrepared(candidates.first.key, _pool[candidates.first.key]!);
+      }
     }
+    if (_preparing.length >= _maxPrepared) return false;
     final token = (_tokens[key] ?? 0) + 1;
     _tokens[key] = token;
     _preparing.add(key);
@@ -292,31 +309,32 @@ class JustAudioBackend implements AudioBackend {
     _bind(player);
     try {
       await player.setVolume(0);
-      if (!_current(key, token)) return;
+      if (!_current(key, token)) return false;
       await player.setAudioSource(
         AudioSource.uri(uri, headers: headers, tag: tag),
         initialPosition: initialPosition,
         preload: false,
       );
-      if (!_current(key, token)) return;
+      if (!_current(key, token)) return false;
       // load() kaynağı çalmadan getirmeye başlar; play()'den farklı olarak
       // mikrofona ses gitmez.
       await player
           .load()
           .timeout(const Duration(milliseconds: 1200), onTimeout: () => null);
-      if (!_current(key, token)) return;
+      if (!_current(key, token)) return false;
       const need = Duration(milliseconds: 700);
       final deadline = DateTime.now().add(const Duration(milliseconds: 1500));
       while (
           player.bufferedPosition < need && DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 40));
-        if (!_current(key, token)) return;
+        if (!_current(key, token)) return false;
       }
-      if (player.bufferedPosition <= Duration.zero) return;
+      if (player.bufferedPosition <= Duration.zero) return false;
       await player.pause();
       if (_current(key, token)) {
         _pool[key] = player;
         _preparedAt[key] = DateTime.now();
+        return true;
       }
     } catch (_) {
     } finally {
@@ -328,6 +346,7 @@ class JustAudioBackend implements AudioBackend {
         unawaited(player.dispose().catchError((Object _) {}));
       }
     }
+    return false;
   }
 
   @override
@@ -336,8 +355,9 @@ class JustAudioBackend implements AudioBackend {
     required Map<String, String> headers,
     Duration? initialPosition,
     Object? tag,
+    String? poolKey,
   }) async {
-    final key = _prepareKey(uri, initialPosition);
+    final key = poolKey ?? _prepareKey(uri, initialPosition);
     final incoming = _pool.remove(key);
     final preparedAt = _preparedAt.remove(key);
     _tokens.remove(key);
@@ -598,12 +618,13 @@ class MediaKitAudioBackend implements AudioBackend {
 
   // libmpv ikinci motorla tampon hazırlamıyor; normal açılış yolu kullanılır.
   @override
-  Future<void> prepare(
+  Future<bool> prepare(
     Uri uri, {
     required Map<String, String> headers,
     Duration? initialPosition,
     Object? tag,
-  }) async {}
+    String? poolKey,
+  }) async => false;
 
   @override
   Future<bool> openAndPlayIfPrepared(
@@ -611,6 +632,7 @@ class MediaKitAudioBackend implements AudioBackend {
     required Map<String, String> headers,
     Duration? initialPosition,
     Object? tag,
+    String? poolKey,
   }) async =>
       false;
 

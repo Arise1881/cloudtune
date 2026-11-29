@@ -54,7 +54,9 @@ Future<void> main() async {
       androidNotificationIcon: 'mipmap/ic_launcher',
     ),
   );
-  await PlayerController.instance.initAudioSession();
+  // 3.0.65 hızlı açılış: ses oturumu yerel ayarı UI'yı bloklamasın.
+  // Parça dokunulana kadar native configure tamamlanır; ilk play garanti edilir.
+  unawaited(PlayerController.instance.initAudioSession());
 
   // Ekolayzer efektini bir kez, açılışta uygula. Parça başına uygulanırsa
   // ExoPlayer'da kısa ses kesintileri/çizirti oluşuyordu.
@@ -62,6 +64,8 @@ Future<void> main() async {
 
   unawaited(UpdateService.instance.init());
   unawaited(RepairBot.start());
+  // visitorData'yı önceden ısıtır; ilk parçada 403'e düşüşü önler.
+  // UI'yı bloklamaz, dokunma anında çözüm hazır olur.
   unawaited(YoutubeService.instance.warmup());
 
   runApp(const CloudTuneApp());

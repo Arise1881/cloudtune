@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:cloudtune/core/models.dart';
+import 'package:cloudtune/core/player_controller.dart';
 import 'package:cloudtune/core/room_service.dart';
 import 'package:cloudtune/core/youtube_service.dart';
 
@@ -86,7 +87,7 @@ void main() {
       YoutubeService.searchTtlFor(mobileData: true),
       const Duration(minutes: 30),
     );
-    expect(YoutubeService.invBaseCount(mobileData: false), 4);
+    expect(YoutubeService.invBaseCount(mobileData: false), 6);
     expect(YoutubeService.invBaseCount(mobileData: true), 2);
   });
 
@@ -94,5 +95,13 @@ void main() {
       () {
     expect(YoutubeService.prefetchLimit(mobileData: false), 10);
     expect(YoutubeService.prefetchLimit(mobileData: true), 5);
+  });
+
+  test('oynatma havuzu Wi-Fi ve mobil veride aynı hız, farklı trafik sınırı',
+      () {
+    expect(PlayerController.visiblePrepareLimit(mobileData: false), 5);
+    expect(PlayerController.visiblePrepareLimit(mobileData: true), 3);
+    expect(PlayerController.preloadLookahead(mobileData: false), 2);
+    expect(PlayerController.preloadLookahead(mobileData: true), 1);
   });
 }

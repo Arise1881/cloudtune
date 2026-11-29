@@ -106,8 +106,20 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   // yiyor ve takılmaya yol açıyordu. Bir parça, iki adım ileri yeterli.
   static const int _lookahead = 2;
   static const int _maxPreloads = 1;
+
+  /// Wi-Fi/mobil profilinde arka planda tamponlanacak görünür kart sayısı.
+  static int visiblePrepareLimit({required bool mobileData}) =>
+      mobileData ? 3 : 5;
+
+  /// İleri yönlü hazırlık derinliği. Prev ve aktif parçanın yedeği her
+  /// profilde hazır tutulur; mobil veride ek ileri tampon sınırlandırılır.
+  static int preloadLookahead({required bool mobileData}) =>
+      mobileData ? 1 : _lookahead;
   final Set<String> _preloaded = <String>{};
   int _activePreloads = 0;
+  // Her feed bölümü ayrıca prepareVisible() çağırıyor; tek kuyruk olmadan
+  // onlarca ExoPlayer aynı anda açılıp birbirinin tamponunu bozuyordu.
+  Future<void> _visiblePrepareQueue = Future<void>.value();
 
   /// Otomatik parça geçişindeki kısa nefes. Adres önbellekteyse 1 sn boşluk
   /// gereksizdi; radyo önerisi artık geçişi bloklamadığı için 300 ms yeterli.
@@ -293,7 +305,11 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }) async {
     _opening = true;
     try {
-      await _setSource(uri, resumeAt);
+      // Hazır havuz başlangıç konumu 0 için geçerli; farklı konumda URI
+      // anahtarını kullanmaz, normal açılışta seek yapılır.
+      final poolKey =
+          (resumeAt == null || resumeAt.inMilliseconds == 0) ? track.id : null;
+      await _setSource(uri, resumeAt, poolKey: poolKey);
       if (_isStale(transition, generation)) return null;
 
       _loading = false;
@@ -304,18 +320,18 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       // openAndPlay() zaten ilk play()'i gönderdi. Motor PLAYING'e geçmediyse
       // kısa hazır beklemesiyle ikinci denemeyi yapar; çift play() maliyeti
       // yalnızca bu nadir yolda oluşur.
-      if (!_player.playing) {
-        final started = await _ensurePlaying(transition, generation);
-        if (!started && !_isStale(transition, generation)) {
-          return StateError('playback did not start');
-        }
-      }
+      // 3.0.65 hızlı yolu: play() komutu kabul edildiyse motor hazır sinyalini
+      // beklemeden devam et. "Henüz PLAYING değil" durumunu hata sayıp ağır
+      // kurtarmaya girmek ilk açılışı geciktiriyordu.
+      if (!_player.playing) await _ensurePlaying(transition, generation);
       if (_isStale(transition, generation)) return null;
       unawaited(Library.instance.remember(track));
       // İlk tamponun bir kısmı gelir gelmez sonraki parçayı ısıt. 4 sn
       // beklemek radyo geçişinde adresin soğuk kalmasına yol açıyordu;
       // eşzamanlı prefetch sayısı _maxPreloads ile sınırlı.
-      Timer(const Duration(milliseconds: 1200), () {
+      // Sıradaki parçanın tamponu çalış başlar başlamaz ısınır; next() hiçbir
+      // ağ turu/ExoPlayer açılışı beklemeden hazır motoru devralır.
+      Timer(const Duration(milliseconds: 150), () {
         if (!_isStale(transition, generation)) unawaited(_preloadUpcoming());
       });
       return null;
@@ -327,15 +343,15 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  Future<bool> _ensurePlaying(int transition, int generation) async {
-    if (_isStale(transition, generation)) return true;
+  Future<void> _ensurePlaying(int transition, int generation) async {
+    if (_isStale(transition, generation)) return;
     // Önce play(): ExoPlayer/AVPlayer açılan kaynağı tamponlarken de play()
     // çağrısını kabul eder. "ready" beklemek 1.5 sn'ye kadar gecikme
     // yaratıyordu; kullanıcı dokunduğunda sesin hemen başlaması için motor
     // hazır sinyalini beklemeden ilk play() yapılır.
     try {
       await _player.play();
-      return true;
+      return;
     } catch (_) {
       // Bazı motorlar open() hemen sonrasında play()'i reddeder.
     }
@@ -355,15 +371,10 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         // Motor hazır sinyali göndermese de ikinci play() denenmelidir.
       }
     }
-    if (_isStale(transition, generation)) return true;
+    if (_isStale(transition, generation)) return;
     try {
       await _player.play();
-      return true;
     } catch (_) {}
-    final s = _player.status;
-    return s == PlaybackStatus.ready ||
-        s == PlaybackStatus.buffering ||
-        _player.playing;
   }
 
   /// AudioBlocked/stream hatasında: bir kez forceDirect, sonra alternatif
@@ -480,14 +491,20 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  Future<Uri> _resolveTrack(Track track) async {
+  Future<Uri> _resolveTrack(
+    Track track, {
+    bool priority = true,
+  }) async {
     final saved = DownloadService.instance.savedPathOf(track.id);
     if (saved != null && File(saved).existsSync()) return Uri.file(saved);
     final direct = track.sourceUrl;
     if (direct != null && direct.isNotEmpty) return Uri.parse(direct);
     // Prefetch zaten sürüyorsa aynı çözümü bekler; ikinci ağ isteği açılmaz.
+    // priority yalnızca kullanıcı dokunuşunda semaphore'u atlar. Arka plan
+    // ısıtması sıraya girmez; aksi halde 10 kart aynı anda InnerTube'a
+    // saldırıp ilk parçanın tamponunu geciktiriyordu.
     return YoutubeService.instance
-        .uriFor(track.id, priority: true)
+        .uriFor(track.id, priority: priority)
         .timeout(_resolveTimeout);
   }
 
@@ -510,16 +527,27 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     return headers;
   }
 
-  Future<void> _setSource(Uri uri, Duration? resumeAt) async {
+  Future<void> _setSource(
+    Uri uri,
+    Duration? resumeAt, {
+    String? poolKey,
+  }) async {
     final headers = _headersFor(uri);
     // Görünen kartlar arka planda tamponlandıysa dokunmada yalnızca play()
     // kalır; yeni akışın ilk paketini beklemek 2-3 saniye sürüyordu.
-    if (await _player.openAndPlayIfPrepared(
+    final prepared = await _player.openAndPlayIfPrepared(
       uri,
       headers: headers,
       initialPosition: resumeAt,
       tag: mediaItem.value,
-    )) {
+      poolKey: poolKey,
+    );
+    if (poolKey != null) {
+      // Havuzdaki motor active motora devredildi (ya da bayattı). Artık o ID
+      // hazır sayılmaz; sonraki next/prev için yeniden tamponlanabilir.
+      _preloaded.remove(poolKey);
+    }
+    if (prepared) {
       return;
     }
     // Lazy preparation + play() aynı motor çağrısında: ExoPlayer/AVPlayer
@@ -536,28 +564,53 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   /// Ana sayfa/arama sonuçlarındaki ilk satırları ses motorunda ısıtır.
   /// Yalnızca ilk birkaç parça: her hazırlık ek veri ve bellek kullanır.
-  Future<void> prepareVisible(List<Track> tracks) async {
+  Future<void> prepareVisible(List<Track> tracks) {
+    final job = _visiblePrepareQueue.then((_) => _prepareVisible(tracks));
+    _visiblePrepareQueue = job.catchError((Object _) {});
+    return job;
+  }
+
+  Future<void> _prepareVisible(List<Track> tracks) async {
     if (tracks.isEmpty) return;
     await _restorePreferences();
-    final limit = YoutubeService.instance.mobileData ? 4 : 10;
-    var prepared = 0;
-    for (final track in tracks) {
-      if (prepared >= limit) break;
-      if (track.id.isEmpty || track.id == current?.id) continue;
-      Uri? uri;
-      try {
-        uri = await _resolveTrack(track);
-      } catch (_) {
-        continue;
+    // Paralel ExoPlayer açılışları InnerTube/403 ve boş tampon üretiyordu.
+    // İlk kartlar sırayla ısıtılır; ilk parça ~1 sn, sonraki birkaç saniye
+    // içinde hazır olur. Wi-Fi'de 5, mobil veride 3 kart yeterli.
+    final mobile = YoutubeService.instance.mobileData;
+    final limit = visiblePrepareLimit(mobileData: mobile);
+    // Sırayla açmak 4. kartı 10 saniyeden geçe hazırlıyordu. Küçük ve sabit
+    // bir paralellik (Wi-Fi 3, mobil 2) ilk ekranı 1 sn içinde çalınabilir
+    // tutar; adres çözümü yine tek semaphore'dan geçer.
+    final workers = mobile ? 2 : 3;
+    var next = 0;
+    var started = 0;
+    Future<void> worker() async {
+      while (true) {
+        if (started >= limit || next >= tracks.length) return;
+        final track = tracks[next++];
+        if (track.id.isEmpty || track.id == current?.id) continue;
+        started++;
+        try {
+          final uri = await _resolveTrack(track, priority: false);
+          var ok = await _player.prepare(
+            uri,
+            headers: _headersFor(uri),
+            poolKey: track.id,
+          );
+          if (!ok) {
+            YoutubeService.instance.dropUri(track.id);
+            final fresh = await _resolveTrack(track, priority: true);
+            ok = await _player.prepare(
+              fresh,
+              headers: _headersFor(fresh),
+              poolKey: track.id,
+            );
+          }
+        } catch (_) {}
       }
-      unawaited(
-        _player.prepare(
-          uri,
-          headers: _headersFor(uri),
-        ),
-      );
-      prepared++;
     }
+
+    await Future.wait(List.generate(workers, (_) => worker()));
   }
 
   void _onPosition(Duration position) {
@@ -1006,18 +1059,50 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   Future<void> _preloadUpcoming() async {
-    for (var offset = 1;
-        offset <= _lookahead && _index + offset < _queue.length;
-        offset++) {
+    // Mobil veride ileri hazırlık bir parçayla sınırlı; Wi-Fi'de iki parça.
+    // Aktif parçanın ikinci kopyası ve önceki parça her iki profilde de hazır
+    // tutulur: next() ve prev() aynı hızda çalışır.
+    final lookahead =
+        preloadLookahead(mobileData: YoutubeService.instance.mobileData);
+    final targets = <Track>[
+      for (var offset = 1;
+          offset <= lookahead && _index + offset < _queue.length;
+          offset++)
+        _queue[_index + offset],
+      // Bu parçadan prev() yapıldığında geri dönülecek motor budur. Aktif
+      // parçayı bilerek atlamıyoruz; havuzdaki kopya tüketilmiş olabilir.
+      if (_index < _queue.length) _queue[_index],
+      if (_index > 0) _queue[_index - 1],
+    ];
+    for (final upcoming in targets) {
       if (_activePreloads >= _maxPreloads) break;
-      final upcoming = _queue[_index + offset];
       final id = upcoming.id;
+      if (id.isEmpty) continue;
       if (_preloaded.contains(id)) continue;
       if ((upcoming.sourceUrl ?? '').isNotEmpty) continue;
       if (DownloadService.instance.savedPathOf(id) != null) continue;
       _activePreloads++;
       try {
-        await YoutubeService.instance.prefetch(id);
+        final uri = await _resolveTrack(upcoming, priority: false);
+        // Yalnızca adresi değil, ilk tamponu da hazırla: farklı parçaya geçiş
+        // böylece yeni akışı beklemeden hazır motoru çalar.
+        var ok = await _player.prepare(
+          uri,
+          headers: _headersFor(uri),
+          poolKey: id,
+        );
+        // İmzalı adres bayatsa ExoPlayer boş tamponla döner. URI'yi düşürüp
+        // taze adresle bir kez daha dene; aksi halde next() yolda kalır.
+        if (!ok) {
+          YoutubeService.instance.dropUri(id);
+          final fresh = await _resolveTrack(upcoming, priority: true);
+          ok = await _player.prepare(
+            fresh,
+            headers: _headersFor(fresh),
+            poolKey: id,
+          );
+        }
+        if (!ok) continue;
         _preloaded.add(id);
         if (_preloaded.length > 120) {
           _preloaded.remove(_preloaded.first);

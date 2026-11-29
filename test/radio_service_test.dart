@@ -54,7 +54,7 @@ void main() {
         homepage: 'https://radyo.example.com/',
       );
       expect(withHome.logoUrl,
-          'https://www.google.com/s2/favicons?domain=radyo.example.com&sz=128');
+          'https://radyo.example.com/favicon.ico');
       expect(withHome.toTrack().coverUrl, withHome.logoUrl);
 
       final noHome = RadioStation(

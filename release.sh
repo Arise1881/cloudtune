@@ -261,40 +261,60 @@ for name in ('index.html', 'README.md'):
     open(name, 'w', encoding='utf-8').writelines(out)
 PY
 
-python3 -c "
+NOTES="${CT_RELEASE_NOTES:-$NEW_FULL — İlk parça, sonraki parça ve önceki parça hazır oynatıcı havuzundan 1 sn altında açılır. Wi-Fi/mobil veri için ayrı tampon sınırları korundu. Android/Linux/Web güncellendi; Windows bu sürümde yok, iOS IPA 3.0.77 binary korundu.}"
+python3 - "$NEW_VER" "$NEW_BUILD" "$RELEASE_TAG" "$NOTES" "$STAGING" <<'PY'
 import json
-with open('update.json') as f:
-    d = json.load(f)
-d['version'] = '$NEW_VER'
-d['versionCode'] = $NEW_BUILD
-d['notes'] = 'Tum Turkiye radyolari (calisan istasyonlar, logo, HTTPS/HTTP/HLS), dokunmada aninda calma (hazir oynatici havuzu), davet linkiyle hizli oda katilimi, iki cihazli senkron, sohbet ve profil fotografi, mobil veri/Wi-Fi optimizasyonu. Kitaplik/gecmis/calma listeleri ve tema korundu. Android/Linux guncel; Windows/iOS CI odeme limiti nedeniyle eski.'
-d['platforms']['linux'] = 'https://github.com/Arise1881/cloudtune-dist/releases/download/$RELEASE_TAG/CloudTune-linux.deb'
-d['platforms']['linux-targz'] = 'https://github.com/Arise1881/cloudtune-dist/releases/download/$RELEASE_TAG/CloudTune-linux.tar.gz'
-d['platforms']['android-arm64'] = 'https://github.com/Arise1881/cloudtune-dist/releases/download/$RELEASE_TAG/CloudTune-arm64.apk'
-d['platforms']['android-armv7'] = 'https://github.com/Arise1881/cloudtune-dist/releases/download/$RELEASE_TAG/CloudTune-armv7.apk'
-d['platforms']['android-x86_64'] = 'https://github.com/Arise1881/cloudtune-dist/releases/download/$RELEASE_TAG/CloudTune-x86_64.apk'
-d['platforms']['android-universal'] = 'https://github.com/Arise1881/cloudtune-dist/releases/download/$RELEASE_TAG/CloudTune-universal.apk'
-d['platforms']['windows'] = 'https://github.com/Arise1881/cloudtune-dist/releases/download/$RELEASE_TAG/CloudTune-windows.zip'
-d['platforms']['web'] = 'https://github.com/Arise1881/cloudtune-dist/releases/download/$RELEASE_TAG/CloudTune-web.zip'
-with open('update.json', 'w') as f:
-    json.dump(d, f, indent=2, ensure_ascii=False)
-print(f'update.json -> {d[\"version\"]} / {d[\"versionCode\"]}')
-"
+import os
+import sys
 
-# ─── 6b. apps.json (iOS AltStore kaynağı) sürümünü güncelle ───
-python3 -c "
+new_ver, new_build, tag, notes, staging = sys.argv[1:6]
+with open('update.json', encoding='utf-8') as f:
+    d = json.load(f)
+d['version'] = new_ver
+d['versionCode'] = int(new_build)
+d['notes'] = notes
+base = f'https://github.com/Arise1881/cloudtune-dist/releases/download/{tag}'
+d['platforms']['linux'] = f'{base}/CloudTune-linux.deb'
+d['platforms']['linux-targz'] = f'{base}/CloudTune-linux.tar.gz'
+d['platforms']['android-arm64'] = f'{base}/CloudTune-arm64.apk'
+d['platforms']['android-armv7'] = f'{base}/CloudTune-armv7.apk'
+d['platforms']['android-x86_64'] = f'{base}/CloudTune-x86_64.apk'
+d['platforms']['android-universal'] = f'{base}/CloudTune-universal.apk'
+d['platforms']['web'] = f'{base}/CloudTune-web.zip'
+if os.path.isfile(os.path.join(staging, 'CloudTune-windows.zip')):
+    d['platforms']['windows'] = f'{base}/CloudTune-windows.zip'
+else:
+    d['platforms'].pop('windows', None)
+with open('update.json', 'w', encoding='utf-8') as f:
+    json.dump(d, f, indent=2, ensure_ascii=False)
+print(f'update.json -> {d["version"]} / {d["versionCode"]}')
+PY
+
+# ─── 6b. apps.json (iOS AltStore kaynağı) yalnızca yeni IPA varsa güncellenir ───
+if [[ -f "$STAGING/CloudTune.ipa" ]]; then
+  python3 - "$NEW_VER" "$NEW_DATE" "$NEW_FULL" <<'PY'
 import json
+import sys
+
+new_ver, new_date, new_full = sys.argv[1:4]
 p = 'apps.json'
-with open(p) as f:
+with open(p, encoding='utf-8') as f:
     a = json.load(f)
 app = a['apps'][0]
-app['version'] = '$NEW_VER'
-app['versionDate'] = '$NEW_DATE'
-app['versionDescription'] = 'CloudTune $NEW_FULL — Tum Turkiye radyolari ve logolari, aninda calma, davet linkiyle hizli katilim, iki cihazli oda senkronu, sohbet ve profil fotografi, mobil veri/Wi-Fi optimizasyonu, 28 dil'
-with open(p, 'w') as f:
+app['version'] = new_ver
+app['versionDate'] = new_date
+app['versionDescription'] = (
+    f'CloudTune {new_full} — Tum Turkiye radyolari ve logolari, aninda calma, '
+    'davet linkiyle hizli katilim, iki cihazli oda senkronu, sohbet ve profil '
+    'fotografi, mobil veri/Wi-Fi optimizasyonu, 28 dil'
+)
+with open(p, 'w', encoding='utf-8') as f:
     json.dump(a, f, indent=2, ensure_ascii=False)
-print(f'apps.json -> {app[\"version\"]} / {app[\"versionDate\"]}')
-"
+print(f'apps.json -> {app["version"]} / {app["versionDate"]}')
+PY
+else
+  echo "IPA build edilmedi; apps.json korundu (mevcut 3.0.77 binary)."
+fi
 
 # ─── 7. GitHub release asset'lerini güncelle ───
 echo "── Eski asset'leri sil ──"

@@ -52,6 +52,9 @@ class _HomePageState extends State<HomePage> {
   final TextEditingController _input = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
   final ScrollController _scroll = ScrollController();
+  // Dikey kaydırmada görünür feed bölümlerini yeniden tara; ekran dışındaki
+  // bölümler ses motoru havuzunu doldurmasın.
+  double _scrollTick = 0;
   // Yerel Whisper: sistem/Google sesli arama kullanılmaz.
   final SpeechService _speech = WhisperSpeechService();
   StreamSubscription<SpeechStatus>? _speechStatusSub;
@@ -1437,30 +1440,42 @@ class _HomePageState extends State<HomePage> {
     _prefetchHomeCards(history, saved);
     return RefreshIndicator(
       onRefresh: _refreshFeed,
-      child: ListView(
-        controller: _scroll,
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: 12),
-        children: [
-          const UpdateBanner(),
-          _radioDirectoryCard(context),
-          if (history.isNotEmpty)
-            _HistoryStrip(history: history, onArtistTap: _openArtist),
-          if (saved.isNotEmpty)
-            _SavedStrip(
-              tracks: saved,
-              onTrackTap: _playSaved,
-              onPlayAll: _playAllSaved,
-            ),
-          for (final source in _feed)
-            _Section(
-              title: source.title,
-              future: _feedFutures[source.title] ?? _load(source.query),
-              onArtistTap: _openArtist,
-              onTracks: (tracks) =>
-                  unawaited(PlayerController.instance.prepareVisible(tracks)),
-            ),
-        ],
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification is ScrollUpdateNotification &&
+              notification.metrics.axis == Axis.vertical &&
+              (notification.metrics.pixels - _scrollTick).abs() > 48) {
+            _scrollTick = notification.metrics.pixels;
+            if (mounted) setState(() {});
+          }
+          return false;
+        },
+        child: ListView(
+          controller: _scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 12),
+          children: [
+            const UpdateBanner(),
+            _radioDirectoryCard(context),
+            if (history.isNotEmpty)
+              _HistoryStrip(history: history, onArtistTap: _openArtist),
+            if (saved.isNotEmpty)
+              _SavedStrip(
+                tracks: saved,
+                onTrackTap: _playSaved,
+                onPlayAll: _playAllSaved,
+              ),
+            for (final source in _feed)
+              _Section(
+                title: source.title,
+                future: _feedFutures[source.title] ?? _load(source.query),
+                onArtistTap: _openArtist,
+                visibilityTick: _scrollTick,
+                onTracks: (tracks) =>
+                    unawaited(PlayerController.instance.prepareVisible(tracks)),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1562,29 +1577,68 @@ class _SavedStrip extends StatelessWidget {
   }
 }
 
-class _Section extends StatelessWidget {
+class _Section extends StatefulWidget {
   const _Section({
     required this.title,
     required this.future,
     required this.onArtistTap,
+    required this.visibilityTick,
     this.onTracks,
   });
 
   final String title;
   final Future<List<Track>> future;
   final ValueChanged<Track> onArtistTap;
+  final double visibilityTick;
   final ValueChanged<List<Track>>? onTracks;
+
+  @override
+  State<_Section> createState() => _SectionState();
+}
+
+class _SectionState extends State<_Section> {
+  List<Track>? _tracks;
+  List<Track>? _preparedTracks;
+  bool _armed = true;
+
+  @override
+  void didUpdateWidget(covariant _Section oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visibilityTick != oldWidget.visibilityTick ||
+        widget.future != oldWidget.future) {
+      _checkVisible();
+    }
+  }
+
+  void _checkVisible() {
+    final tracks = _tracks;
+    if (tracks == null || tracks.isEmpty || !_armed) return;
+    final object = context.findRenderObject();
+    if (object is! RenderBox || !object.attached || !object.hasSize) return;
+    final top = object.localToGlobal(Offset.zero).dy;
+    final height = MediaQuery.sizeOf(context).height;
+    final visible = object.size.height > 0 && top < height && top + object.size.height > 0;
+    if (!visible) {
+      // Ekrandan çıkınca geri dönüldüğünde yeniden tamponlanabilir.
+      _armed = true;
+      return;
+    }
+    if (identical(_preparedTracks, tracks)) return;
+    _preparedTracks = tracks;
+    _armed = false;
+    widget.onTracks?.call(tracks);
+  }
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _stripTitle(context, title),
+        _stripTitle(context, widget.title),
         SizedBox(
           height: 208,
           child: FutureBuilder<List<Track>>(
-            future: future,
+            future: widget.future,
             builder: (context, snap) {
               if (snap.connectionState != ConnectionState.done) {
                 return const Center(child: CircularProgressIndicator());
@@ -1596,11 +1650,10 @@ class _Section extends StatelessWidget {
                       Text('—', style: TextStyle(color: AppPalette.iconFaint)),
                 );
               }
-              // Yalnızca bu bölüm ekrana geldiğinde çalışır; görünmeyen
-              // feed'ler ses motoru tamponunu boşa tüketmesin.
-              onTracks?.call(tracks);
+              _tracks = tracks;
+              WidgetsBinding.instance.addPostFrameCallback((_) => _checkVisible());
               return ListView.separated(
-              cacheExtent: 600,
+                cacheExtent: 600,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 itemCount: tracks.length,
@@ -1609,7 +1662,7 @@ class _Section extends StatelessWidget {
                   track: tracks[i],
                   width: 150,
                   onTap: () => PlayerController.instance.playQueue(tracks, i),
-                  onLongPress: () => onArtistTap(tracks[i]),
+                  onLongPress: () => widget.onArtistTap(tracks[i]),
                 ),
               );
             },

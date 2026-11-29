@@ -48,7 +48,8 @@ class RadioStation {
     if (favicon.isNotEmpty) return favicon;
     final host = Uri.tryParse(homepage)?.host;
     if (host != null && host.isNotEmpty) {
-      return 'https://www.google.com/s2/favicons?domain=$host&sz=128';
+      // Google favicon servisine çağrı yok; istasyonun kendi domain'i.
+      return 'https://$host/favicon.ico';
     }
     return 'https://www.radio-browser.info/favicon.ico';
   }
