@@ -298,7 +298,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       // openAndPlay() zaten ilk play()'i gönderdi. Motor PLAYING'e geçmediyse
       // kısa hazır beklemesiyle ikinci denemeyi yapar; çift play() maliyeti
       // yalnızca bu nadir yolda oluşur.
-      if (!_player.playing) await _ensurePlaying(transition, generation);
+      if (!_player.playing) {
+        final started = await _ensurePlaying(transition, generation);
+        if (!started && !_isStale(transition, generation)) {
+          return StateError('playback did not start');
+        }
+      }
+      if (_isStale(transition, generation)) return null;
       unawaited(Library.instance.remember(track));
       // İlk tamponun bir kısmı gelir gelmez sonraki parçayı ısıt. 4 sn
       // beklemek radyo geçişinde adresin soğuk kalmasına yol açıyordu;
@@ -315,15 +321,15 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     }
   }
 
-  Future<void> _ensurePlaying(int transition, int generation) async {
-    if (_isStale(transition, generation)) return;
+  Future<bool> _ensurePlaying(int transition, int generation) async {
+    if (_isStale(transition, generation)) return true;
     // Önce play(): ExoPlayer/AVPlayer açılan kaynağı tamponlarken de play()
     // çağrısını kabul eder. "ready" beklemek 1.5 sn'ye kadar gecikme
     // yaratıyordu; kullanıcı dokunduğunda sesin hemen başlaması için motor
     // hazır sinyalini beklemeden ilk play() yapılır.
     try {
       await _player.play();
-      return;
+      return true;
     } catch (_) {
       // Bazı motorlar open() hemen sonrasında play()'i reddeder.
     }
@@ -343,10 +349,15 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         // Motor hazır sinyali göndermese de ikinci play() denenmelidir.
       }
     }
-    if (_isStale(transition, generation)) return;
+    if (_isStale(transition, generation)) return true;
     try {
       await _player.play();
+      return true;
     } catch (_) {}
+    final s = _player.status;
+    return s == PlaybackStatus.ready ||
+        s == PlaybackStatus.buffering ||
+        _player.playing;
   }
 
   /// AudioBlocked/stream hatasında: bir kez forceDirect, sonra alternatif
@@ -361,6 +372,10 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     Object? resolveError,
   }) async {
     if (retry) {
+      _loading = true;
+      _error = null;
+      _broadcast();
+      notifyListeners();
       Uri? direct;
       try {
         direct = await YoutubeService.instance

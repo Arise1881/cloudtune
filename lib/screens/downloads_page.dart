@@ -307,6 +307,7 @@ class DownloadsPage extends StatelessWidget {
         memCacheWidth: 96,
         fadeInDuration: Duration.zero,
         fadeOutDuration: Duration.zero,
+        filterQuality: FilterQuality.low,
         fit: BoxFit.cover,
         placeholder: (_, __) => fallback(),
         errorWidget: (_, __, ___) => fallback(),

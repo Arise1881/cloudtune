@@ -165,6 +165,7 @@ class _RadioPageState extends State<RadioPage> {
               memCacheWidth: 80,
               fadeInDuration: Duration.zero,
               fadeOutDuration: Duration.zero,
+              filterQuality: FilterQuality.low,
               fit: BoxFit.cover,
               placeholder: (_, __) => _logoPlaceholder,
               errorWidget: (_, __, ___) => _logoPlaceholder,

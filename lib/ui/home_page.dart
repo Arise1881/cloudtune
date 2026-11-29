@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'cover_image.dart';
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:cloudtune/core/app_palette.dart';
@@ -195,6 +196,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _refreshFeed() async {
+    CoverImage.refresh();
     setState(() => _prepareFeed(refresh: true));
     try {
       await Future.wait(_feedFutures.values, eagerError: false)
@@ -203,6 +205,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _refreshResults() async {
+    CoverImage.refresh();
     if (_lastQuery.isNotEmpty) {
       await _submit(_lastQuery, refresh: true);
     }
@@ -1640,11 +1643,13 @@ class _ArtCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(10),
               child: CachedNetworkImage(
                 imageUrl: track.thumb,
+                cacheKey: '${track.thumb}#${CoverImage.epoch}',
                 width: width,
                 height: width,
                 memCacheWidth: (width * 2).round().clamp(64, 512),
                 fadeInDuration: Duration.zero,
                 fadeOutDuration: Duration.zero,
+                filterQuality: FilterQuality.low,
                 fit: BoxFit.cover,
                 placeholder: (_, __) => Container(color: AppPalette.card),
                 errorWidget: (_, __, ___) => Container(

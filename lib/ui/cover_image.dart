@@ -20,6 +20,7 @@ class CoverImage extends StatelessWidget {
   /// aksi halde CachedNetworkImage eski dosyayı sonsuza kadar gösterir.
   static int _epoch = 0;
 
+  static int get epoch => _epoch;
   static void refresh() => _epoch++;
 
   final String url;
@@ -123,6 +124,7 @@ class CoverImage extends StatelessWidget {
         memCacheWidth: cacheWidth,
         fadeInDuration: Duration.zero,
         fadeOutDuration: Duration.zero,
+        filterQuality: FilterQuality.low,
         fit: fit,
         placeholder: (_, __) => _placeholder(),
         errorWidget: (_, __, ___) =>

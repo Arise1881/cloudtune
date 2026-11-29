@@ -172,6 +172,7 @@ class _Header extends StatelessWidget {
                     memCacheWidth: 264,
                     fadeInDuration: Duration.zero,
                     fadeOutDuration: Duration.zero,
+                    filterQuality: FilterQuality.low,
                     errorWidget: (_, __, ___) =>
                         Icon(Icons.person, size: 64, color: accent),
                   ),

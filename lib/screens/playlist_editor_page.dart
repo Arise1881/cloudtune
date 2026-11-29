@@ -837,6 +837,7 @@ class _AddTrackSheetState extends State<_AddTrackSheet> {
               memCacheWidth: 88,
               fadeInDuration: Duration.zero,
               fadeOutDuration: Duration.zero,
+              filterQuality: FilterQuality.low,
               fit: BoxFit.cover,
               errorWidget: (_, __, ___) =>
                   const Icon(Icons.music_note, size: 24),

@@ -1334,6 +1334,7 @@ class _RoomPageState extends State<RoomPage>
                     memCacheWidth: 272,
                     fadeInDuration: Duration.zero,
                     fadeOutDuration: Duration.zero,
+                    filterQuality: FilterQuality.low,
                     fit: BoxFit.cover,
                     errorWidget: (_, __, ___) => Container(
                       color: AppPalette.card,
