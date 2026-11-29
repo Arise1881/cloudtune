@@ -20,6 +20,13 @@
         android:largeScreens="true"
         android:xlargeScreens="true"
         android:anyDensity="true"/>
+    <!-- Android TV / Google TV: dokunmatik zorunlu değil; Leanback isteğe bağlı. -->
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false"/>
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false"/>
 
     <application
         android:label="CloudTune"
@@ -47,6 +54,8 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+                <!-- Android TV / Google TV launcher -->
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
             <!-- Desteklenen baglantilar: youtu.be, m.youtube.com,
                  music.youtube.com, youtube.com, www.youtube.com. Uygulama ici anahtar
@@ -152,18 +161,14 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
-        <!-- Arka plan ses servisi (just_audio_background / audio_service) + Android Auto -->
+        <!-- Arka plan ses servisi (just_audio_background / audio_service) -->
         <service
             android:name="com.ryanheise.audioservice.AudioService"
             android:foregroundServiceType="mediaPlayback"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.media.browse.MediaBrowserService"/>
-                <action android:name="androidx.car.app.CarAppService"/>
             </intent-filter>
-            <meta-data
-                android:name="androidx.car.app.minCarApiLevel"
-                android:value="1"/>
         </service>
         <receiver
             android:name="com.ryanheise.audioservice.MediaButtonReceiver"
@@ -172,6 +177,10 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON"/>
             </intent-filter>
         </receiver>
+        <!-- Android Auto: CloudTune bir medya uygulaması olarak görünür. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
