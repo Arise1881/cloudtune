@@ -79,6 +79,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   bool _loading = false;
   bool _opening = false;
   bool _advancing = false;
+  // Hızlı next/prev dokunuşları tek hedefte birleştirilir. Ara parçalar için
+  // ağ çözümü/ExoPlayer açılışı beklenmez; yalnızca son hedef çalınır.
+  Timer? _advanceCommitTimer;
+  int _advanceSteps = 0;
+  int? _advanceBaseIndex;
+  bool _advanceSeekAbsorbed = false;
+  bool _advanceSeekOnly = false;
   bool _recovering = false;
   bool _extending = false;
   bool _shuffleBusy = false;
@@ -236,6 +243,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     bool retry = true,
   }) async {
     if (index < 0 || index >= _queue.length) return;
+    // Başka bir parça doğrudan seçildiyse bekleyen next/prev grubu artık
+    // geçerli değil; eski hedefi çalmaya kalkmasın.
+    _cancelAdvanceIntentBatch();
 
     final transition = _nextTransition();
     _activeTransition = transition;
@@ -503,9 +513,15 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     // priority yalnızca kullanıcı dokunuşunda semaphore'u atlar. Arka plan
     // ısıtması sıraya girmez; aksi halde 10 kart aynı anda InnerTube'a
     // saldırıp ilk parçanın tamponunu geciktiriyordu.
-    return YoutubeService.instance
-        .uriFor(track.id, priority: priority)
-        .timeout(_resolveTimeout);
+    final resolving = YoutubeService.instance.uriFor(track.id, priority: priority);
+    try {
+      return await resolving.timeout(_resolveTimeout);
+    } on TimeoutException {
+      // Timeout çağırana döner ama arka plandaki future map'de kalmasın;
+      // sonraki dokunuş aynı bayat çözüme bağlanmasın.
+      YoutubeService.instance.dropResolve(track.id, resolving);
+      rethrow;
+    }
   }
 
   Map<String, String> _headersFor(Uri uri) {
@@ -599,7 +615,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
           );
           if (!ok) {
             YoutubeService.instance.dropUri(track.id);
-            final fresh = await _resolveTrack(track, priority: true);
+            // Arka plan ısıtması kullanıcı dokunuşuyla aynı öncelik hattına
+            // girmesin; aksi halde görünmeyen kartlar gerçek dokunuşu geciktirir.
+            final fresh = await _resolveTrack(track, priority: false);
             ok = await _player.prepare(
               fresh,
               headers: _headersFor(fresh),
@@ -688,7 +706,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   Future<void> _advance({bool auto = false}) async {
-    if (_advancing || _shuffleBusy || _loading) return;
+    if (_advancing || _shuffleBusy) return;
     _advancing = true;
     try {
       final generation = _generation;
@@ -733,9 +751,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         return;
       }
 
-      // Manuel next() de kuyruk sonundaysa radyoyu genişletir.
+      // Manuel next() kuyruk sonundaysa radyoyu genişletir ama 10 sn'lik
+      // ağ işini dokunmaya bağlamaz; kısa bir süre bekleyip devam eder.
       if (canExtendRadio) {
-        await _extendRadio();
+        await _extendRadio().timeout(
+          const Duration(milliseconds: 600),
+          onTimeout: () {},
+        );
         if (auto && _generation != generation) return;
         if (hasNext) {
           await _playAt(_index + 1);
@@ -888,14 +910,182 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _broadcast();
   }
 
-  Future<void> next() => _advance();
+  Future<void> next() => _queueAdvance(1);
 
-  Future<void> previous() async {
-    if (_player.position > const Duration(seconds: 4) || !hasPrevious) {
-      await _player.seek(Duration.zero);
+  Future<void> previous() => _queueAdvance(-1);
+
+  /// Art arda gelen dokunuşları 80 ms içinde tek hedefte birleştirir.
+  /// Önceki kod her ara parçanın URI çözümünü ve ExoPlayer açılışını bekliyor,
+  /// 5 next sonrası ilk parçada takılıp kalıyordu. Dokunuş sayısı korunur;
+  /// yalnızca ara parçaların ağ işi atlanır.
+  static const Duration _advanceIntentDebounce = Duration(milliseconds: 80);
+
+  void _cancelAdvanceIntentBatch() {
+    _advanceCommitTimer?.cancel();
+    _advanceCommitTimer = null;
+    _advanceSteps = 0;
+    _advanceBaseIndex = null;
+    _advanceSeekAbsorbed = false;
+    _advanceSeekOnly = false;
+  }
+
+  void _invalidateInFlightPlayback() {
+    // Bekleyen _playAt() artık geçerli değil. generation değişince stale
+    // kontrolü onu durdurur; yeni hedef kendi _playAt() çağrısını yapar.
+    _generation++;
+  }
+
+  /// Saf mantık: next/prev dokunuşlarının net hedef indeksi. `seekAbsorbed`
+  /// ilk geri dokunuşunun "başa dön" olarak tüketildiğini bildirir.
+  static int advanceTargetIndex({
+    required int base,
+    required int steps,
+    required bool seekAbsorbed,
+    required int length,
+    required RepeatMode repeatMode,
+  }) {
+    if (length <= 0) return -1;
+    final effective = seekAbsorbed ? steps + 1 : steps;
+    if (repeatMode == RepeatMode.all) {
+      return ((base + effective) % length + length) % length;
+    }
+    return (base + effective).clamp(0, length - 1);
+  }
+
+  int _advanceTargetIndex(
+    int base,
+    int steps, {
+    required bool seekAbsorbed,
+  }) =>
+      advanceTargetIndex(
+        base: base,
+        steps: steps,
+        seekAbsorbed: seekAbsorbed,
+        length: _queue.length,
+        repeatMode: _repeatMode,
+      );
+
+  Future<void> _queueAdvance(int delta) async {
+    if (delta == 0 || _queue.isEmpty) return;
+
+    if (_advanceCommitTimer == null) {
+      _advanceBaseIndex = _index;
+      _advanceSteps = 0;
+      _advanceSeekAbsorbed = false;
+      _advanceSeekOnly = false;
+      // İlk geri dokunuşu 4 sn geçmiş parçada "başa dön" olarak yutar.
+      if (delta < 0 && _player.position > const Duration(seconds: 4)) {
+        _advanceSeekAbsorbed = true;
+      }
+    }
+
+    _advanceSteps += delta;
+    _applyAdvancePreview();
+
+    _advanceCommitTimer?.cancel();
+    _advanceCommitTimer = Timer(_advanceIntentDebounce, () {
+      _advanceCommitTimer = null;
+      final base = _advanceBaseIndex ?? _index;
+      final steps = _advanceSteps;
+      final seekAbsorbed = _advanceSeekAbsorbed;
+      final seekOnly = _advanceSeekOnly;
+      _advanceSteps = 0;
+      _advanceBaseIndex = null;
+      _advanceSeekAbsorbed = false;
+      _advanceSeekOnly = false;
+      if (steps != 0) {
+        unawaited(_commitAdvance(
+          base: base,
+          steps: steps,
+          seekAbsorbed: seekAbsorbed,
+          seekOnly: seekOnly,
+        ));
+      }
+    });
+  }
+
+  /// Dokunma anında hedef parçanın meta verisini/aktif satırını gösterir.
+  /// Ses açılışı 80 ms sonra, yalnızca son hedef için yapılır.
+  void _applyAdvancePreview() {
+    final base = _advanceBaseIndex ?? _index;
+    final target = _advanceTargetIndex(
+      base,
+      _advanceSteps,
+      seekAbsorbed: _advanceSeekAbsorbed,
+    );
+    final effective = _advanceSeekAbsorbed ? _advanceSteps + 1 : _advanceSteps;
+    _advanceSeekOnly = effective == 0 && _advanceSteps < 0;
+
+    if (target < 0 || target == _index) return;
+    _invalidateInFlightPlayback();
+    _index = target;
+    _publishMediaItem(_queue[target]);
+    _broadcast();
+    notifyListeners();
+  }
+
+  Future<void> _commitAdvance({
+    required int base,
+    required int steps,
+    required bool seekAbsorbed,
+    required bool seekOnly,
+  }) async {
+    if (_queue.isEmpty) {
+      _loading = false;
+      _broadcast();
+      notifyListeners();
       return;
     }
-    await _playAt(_index - 1);
+
+    // Otomatik geçiş/shuffle sürüyorsa kısa bekler; uzun ağ işine bağlanmaz.
+    final waitDeadline = DateTime.now().add(const Duration(milliseconds: 400));
+    while ((_advancing || _shuffleBusy) &&
+        DateTime.now().isBefore(waitDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    if (seekOnly) {
+      _invalidateInFlightPlayback();
+      await _player.seek(Duration.zero);
+      _loading = false;
+      _opening = false;
+      _broadcast();
+      notifyListeners();
+      return;
+    }
+
+    var target = _advanceTargetIndex(
+      base,
+      steps,
+      seekAbsorbed: seekAbsorbed,
+    );
+
+    // İleri yönde kuyruk sonu aşıldıysa radyoyu en fazla 600 ms bekleyip
+    // genişletir; yavaş ağda mevcut son parçaya geçilir.
+    final effective = seekAbsorbed ? steps + 1 : steps;
+    if (base + effective >= _queue.length &&
+        _repeatMode != RepeatMode.all &&
+        _radioUsable) {
+      await _extendRadio().timeout(
+        const Duration(milliseconds: 600),
+        onTimeout: () {},
+      );
+      target = _advanceTargetIndex(
+        base,
+        steps,
+        seekAbsorbed: seekAbsorbed,
+      );
+    }
+
+    if (target < 0) return;
+    if (target != _index) {
+      _invalidateInFlightPlayback();
+      _index = target;
+      _publishMediaItem(_queue[target]);
+      _broadcast();
+      notifyListeners();
+    }
+    await _playAt(target, resumeAt: Duration.zero);
   }
 
   @override
@@ -1095,7 +1285,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         // taze adresle bir kez daha dene; aksi halde next() yolda kalır.
         if (!ok) {
           YoutubeService.instance.dropUri(id);
-          final fresh = await _resolveTrack(upcoming, priority: true);
+          // Arka plan yeniden çözümü semaphore kuyruğunda kalmalı; dokunma
+          // anında açılan öncelikli yolu tekeline almasın.
+          final fresh = await _resolveTrack(upcoming, priority: false);
           ok = await _player.prepare(
             fresh,
             headers: _headersFor(fresh),

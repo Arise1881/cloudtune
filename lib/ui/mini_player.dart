@@ -51,7 +51,7 @@ class MiniPlayer extends StatelessWidget {
                       ),
                     ),
                   ),
-                _Progress(track: track),
+                RepaintBoundary(child: _Progress(track: track)),
                 InkWell(
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(builder: (_) => const PlayerPage()),
@@ -139,10 +139,12 @@ class _Progress extends StatelessWidget {
       stream: player.durationStream,
       builder: (context, duration) {
         final total = (duration.data ?? track.duration)?.inMilliseconds ?? 0;
-        return StreamBuilder<Duration>(
-          stream: player.positionStream,
+        return StreamBuilder<int>(
+          // Konum akışı saniyede birden çok kez yayınlanıyor; her tick tüm
+          // mini oynatıcıyı yeniden çiziyordu. Saniye bazında throttle yeterli.
+          stream: player.positionStream.map((d) => d.inSeconds).distinct(),
           builder: (context, position) {
-            final pos = position.data?.inMilliseconds ?? 0;
+            final pos = Duration(seconds: position.data ?? 0).inMilliseconds;
             final value = total > 0 ? (pos / total).clamp(0.0, 1.0) : 0.0;
             return LinearProgressIndicator(
               value: value,

@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'cover_image.dart';
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:cloudtune/core/app_palette.dart';
 
@@ -53,8 +54,10 @@ class _HomePageState extends State<HomePage> {
   final FocusNode _searchFocus = FocusNode();
   final ScrollController _scroll = ScrollController();
   // Dikey kaydırmada görünür feed bölümlerini yeniden tara; ekran dışındaki
-  // bölümler ses motoru havuzunu doldurmasın.
-  double _scrollTick = 0;
+  // bölümler ses motoru havuzunu doldurmasın. ValueNotifier, her 48 px'de
+  // tüm sayfayı setState ile yeniden çizmek yerine yalnızca bölümleri uyarır.
+  final ValueNotifier<double> _scrollTick = ValueNotifier<double>(0);
+  String? _homeCardsKey;
   // Yerel Whisper: sistem/Google sesli arama kullanılmaz.
   final SpeechService _speech = WhisperSpeechService();
   StreamSubscription<SpeechStatus>? _speechStatusSub;
@@ -110,6 +113,7 @@ class _HomePageState extends State<HomePage> {
     _input.dispose();
     _searchFocus.dispose();
     _scroll.dispose();
+    _scrollTick.dispose();
     super.dispose();
   }
 
@@ -137,6 +141,7 @@ class _HomePageState extends State<HomePage> {
     }
 
     sources.addAll(const [
+      _FeedSource('🆕 Yeni şarkılar', 'yeni şarkılar 2026'),
       _FeedSource('🇹🇷 Türkçe Pop', 'türkçe pop müzik 2026'),
       _FeedSource('🎤 Türkçe Rap & Hip-Hop', 'türkçe rap hit şarkılar'),
       _FeedSource('🎸 Rock', 'rock müzik en iyi şarkılar'),
@@ -153,17 +158,25 @@ class _HomePageState extends State<HomePage> {
 
   void _reloadFeeds({bool refresh = false}) {
     // Arama sonuçları önbellekte tutulur; yalnızca pull-to-refresh gerçek
-    // network isteği yapar. Diğer çağrılar (library bildirimi, feed kurulumu)
-    // önbelleği kullanır.
-    _feedFutures = {
-      for (final source in _feed)
-        source.title: _load(
+    // network isteği yapar. İlk açılışta tüm bölümler için aynı anda istek
+    // açmak yerine future'lar görünür olunca oluşturulur.
+    _feedFutures = <String, Future<List<Track>>>{};
+    if (refresh) {
+      for (final source in _feed) {
+        _feedFutures[source.title] = _load(
           source.query,
           isPlaylist: source.isPlaylist,
-          refresh: refresh,
-        ),
-    };
+          refresh: true,
+        );
+      }
+    }
   }
+
+  Future<List<Track>> _futureFor(_FeedSource source) =>
+      _feedFutures.putIfAbsent(
+        source.title,
+        () => _load(source.query, isPlaylist: source.isPlaylist),
+      );
 
   void _syncPlaylistSources() {
     final names = Library.instance.playlistNames.toSet();
@@ -845,10 +858,7 @@ class _HomePageState extends State<HomePage> {
             Expanded(
               child: searching
                   ? (_results != null ? _buildResults() : _searchLanding())
-                  : ListenableBuilder(
-                      listenable: DownloadService.instance,
-                      builder: (context, _) => _buildFeed(),
-                    ),
+                  : _buildFeed(),
             ),
             const MiniPlayer(),
             SearchNavBar(selected: _tab, onTap: _onNavTap),
@@ -1082,7 +1092,7 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
           ListView.separated(
-              cacheExtent: 600,
+              cacheExtent: 300,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: history.length,
@@ -1279,7 +1289,7 @@ class _HomePageState extends State<HomePage> {
           SizedBox(
             height: 88,
             child: ListView.separated(
-              cacheExtent: 600,
+              cacheExtent: 300,
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               itemCount: seeds.length,
@@ -1348,7 +1358,7 @@ class _HomePageState extends State<HomePage> {
         SizedBox(
           height: 104,
           child: ListView.separated(
-              cacheExtent: 600,
+              cacheExtent: 300,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             itemCount: seeds.length,
@@ -1437,44 +1447,73 @@ class _HomePageState extends State<HomePage> {
   Widget _buildFeed() {
     final history = Library.instance.history;
     final saved = DownloadService.instance.savedTracks;
-    _prefetchHomeCards(history, saved);
+    final cardsKey = [
+      ...history.map((track) => track.id),
+      ...saved.map((track) => track.id),
+    ].join('|');
+    if (_homeCardsKey != cardsKey) {
+      _homeCardsKey = cardsKey;
+      _prefetchHomeCards(history, saved);
+    }
+    // Sabit üst kartlar + bölümler. ListView.builder ekran dışındaki
+    // bölümleri oluşturmaz; her 48 px kaydırmada tüm feed'i yeniden çizmez.
+    const headerCount = 4;
     return RefreshIndicator(
       onRefresh: _refreshFeed,
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           if (notification is ScrollUpdateNotification &&
-              notification.metrics.axis == Axis.vertical &&
-              (notification.metrics.pixels - _scrollTick).abs() > 48) {
-            _scrollTick = notification.metrics.pixels;
-            if (mounted) setState(() {});
+              notification.metrics.axis == Axis.vertical) {
+            final pixels = notification.metrics.pixels;
+            if ((pixels - _scrollTick.value).abs() > 48) {
+              _scrollTick.value = pixels;
+            }
           }
           return false;
         },
-        child: ListView(
+        child: ListView.builder(
           controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.only(bottom: 12),
-          children: [
-            const UpdateBanner(),
-            _radioDirectoryCard(context),
-            if (history.isNotEmpty)
-              _HistoryStrip(history: history, onArtistTap: _openArtist),
-            if (saved.isNotEmpty)
-              _SavedStrip(
-                tracks: saved,
-                onTrackTap: _playSaved,
-                onPlayAll: _playAllSaved,
-              ),
-            for (final source in _feed)
-              _Section(
-                title: source.title,
-                future: _feedFutures[source.title] ?? _load(source.query),
-                onArtistTap: _openArtist,
-                visibilityTick: _scrollTick,
-                onTracks: (tracks) =>
-                    unawaited(PlayerController.instance.prepareVisible(tracks)),
-              ),
-          ],
+          itemCount: headerCount + _feed.length,
+          itemBuilder: (context, index) {
+            switch (index) {
+              case 0:
+                return const UpdateBanner();
+              case 1:
+                return _radioDirectoryCard(context);
+              case 2:
+                return history.isEmpty
+                    ? const SizedBox.shrink()
+                    : _HistoryStrip(
+                        history: history,
+                        onArtistTap: _openArtist,
+                      );
+              case 3:
+                return ListenableBuilder(
+                  listenable: DownloadService.instance,
+                  builder: (context, _) {
+                    final current = DownloadService.instance.savedTracks;
+                    if (current.isEmpty) return const SizedBox.shrink();
+                    return _SavedStrip(
+                      tracks: current,
+                      onTrackTap: _playSaved,
+                      onPlayAll: _playAllSaved,
+                    );
+                  },
+                );
+            }
+            final source = _feed[index - headerCount];
+            return _Section(
+              key: ValueKey<String>(source.title),
+              title: source.title,
+              future: _futureFor(source),
+              onArtistTap: _openArtist,
+              visibilityTick: _scrollTick,
+              onTracks: (tracks) =>
+                  unawaited(PlayerController.instance.prepareVisible(tracks)),
+            );
+          },
         ),
       ),
     );
@@ -1496,7 +1535,7 @@ class _HistoryStrip extends StatelessWidget {
         SizedBox(
           height: 190,
           child: ListView.separated(
-              cacheExtent: 600,
+              cacheExtent: 300,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             itemCount: history.length,
@@ -1560,7 +1599,7 @@ class _SavedStrip extends StatelessWidget {
         SizedBox(
           height: 190,
           child: ListView.separated(
-              cacheExtent: 600,
+              cacheExtent: 300,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             itemCount: tracks.length,
@@ -1579,6 +1618,7 @@ class _SavedStrip extends StatelessWidget {
 
 class _Section extends StatefulWidget {
   const _Section({
+    super.key,
     required this.title,
     required this.future,
     required this.onArtistTap,
@@ -1589,7 +1629,7 @@ class _Section extends StatefulWidget {
   final String title;
   final Future<List<Track>> future;
   final ValueChanged<Track> onArtistTap;
-  final double visibilityTick;
+  final ValueListenable<double> visibilityTick;
   final ValueChanged<List<Track>>? onTracks;
 
   @override
@@ -1602,15 +1642,29 @@ class _SectionState extends State<_Section> {
   bool _armed = true;
 
   @override
+  void initState() {
+    super.initState();
+    widget.visibilityTick.addListener(_checkVisible);
+  }
+
+  @override
+  void dispose() {
+    widget.visibilityTick.removeListener(_checkVisible);
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant _Section oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.visibilityTick != oldWidget.visibilityTick ||
-        widget.future != oldWidget.future) {
-      _checkVisible();
+    if (widget.visibilityTick != oldWidget.visibilityTick) {
+      oldWidget.visibilityTick.removeListener(_checkVisible);
+      widget.visibilityTick.addListener(_checkVisible);
     }
+    if (widget.future != oldWidget.future) _checkVisible();
   }
 
   void _checkVisible() {
+    if (!mounted) return;
     final tracks = _tracks;
     if (tracks == null || tracks.isEmpty || !_armed) return;
     final object = context.findRenderObject();
@@ -1653,7 +1707,7 @@ class _SectionState extends State<_Section> {
               _tracks = tracks;
               WidgetsBinding.instance.addPostFrameCallback((_) => _checkVisible());
               return ListView.separated(
-                cacheExtent: 600,
+                cacheExtent: 300,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 itemCount: tracks.length,
@@ -1688,49 +1742,50 @@ class _ArtCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: width,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTapDown: (_) => unawaited(YoutubeService.instance.prefetch(track.id)),
-        onTap: onTap,
-        onLongPress: onLongPress,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: CachedNetworkImage(
-                imageUrl: track.thumb,
-                cacheKey: '${track.thumb}#${CoverImage.epoch}',
-                width: width,
-                height: width,
-                memCacheWidth: (width * 2).round().clamp(64, 512),
-                fadeInDuration: Duration.zero,
-                fadeOutDuration: Duration.zero,
-                filterQuality: FilterQuality.low,
-                fit: BoxFit.cover,
-                placeholder: (_, __) => Container(color: AppPalette.card),
-                errorWidget: (_, __, ___) => Container(
-                  color: AppPalette.card,
-                  child: const Icon(Icons.music_note, size: 40),
+    return RepaintBoundary(
+      child: SizedBox(
+        width: width,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: CachedNetworkImage(
+                  imageUrl: track.thumb,
+                  cacheKey: '${track.thumb}#${CoverImage.epoch}',
+                  width: width,
+                  height: width,
+                  memCacheWidth: (width * 2).round().clamp(64, 512),
+                  fadeInDuration: Duration.zero,
+                  fadeOutDuration: Duration.zero,
+                  filterQuality: FilterQuality.low,
+                  fit: BoxFit.cover,
+                  placeholder: (_, __) => Container(color: AppPalette.card),
+                  errorWidget: (_, __, ___) => Container(
+                    color: AppPalette.card,
+                    child: const Icon(Icons.music_note, size: 40),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              track.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            Text(
-              track.artist,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: AppPalette.textSubtle, fontSize: 12),
-            ),
-          ],
+              const SizedBox(height: 6),
+              Text(
+                track.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                track.artist,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppPalette.textSubtle, fontSize: 12),
+              ),
+            ],
+          ),
         ),
       ),
     );

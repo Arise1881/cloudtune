@@ -246,7 +246,7 @@ class PlayerPage extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 12),
-                _SeekBar(track: track),
+                RepaintBoundary(child: _SeekBar(track: track)),
                 _Controls(track: track),
                 const SizedBox(height: 8),
               ],
@@ -271,10 +271,12 @@ class _SeekBar extends StatelessWidget {
       stream: player.durationStream,
       builder: (context, duration) {
         final total = duration.data ?? track.duration ?? Duration.zero;
-        return StreamBuilder<Duration>(
-          stream: player.positionStream,
+        return StreamBuilder<int>(
+          // Konum akışı saniyede birden çok kez yayınlanıyor; her tick
+          // seek çubuğunu ve tüm sayfayı yeniden çiziyordu.
+          stream: player.positionStream.map((d) => d.inSeconds).distinct(),
           builder: (context, position) {
-            final pos = position.data ?? Duration.zero;
+            final pos = Duration(seconds: position.data ?? 0);
             final max = total.inMilliseconds.toDouble();
             final value =
                 pos.inMilliseconds.toDouble().clamp(0.0, max > 0 ? max : 1.0);

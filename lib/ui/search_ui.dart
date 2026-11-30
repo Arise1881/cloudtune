@@ -1,12 +1,9 @@
-import 'dart:async';
-
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../core/app_palette.dart';
 import '../core/models.dart';
 import '../core/theme_state.dart';
-import '../core/youtube_service.dart';
 import 'cover_image.dart';
 
 /// Müsify benzeri arama ekranının sabitleri ve saf yardımcıları.
@@ -254,10 +251,9 @@ class SearchTrackCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Parmak yüzeyden kalkmadan önce adres çözümünü başlat; dokunma→ses
-    // gecikmesindeki en büyük ağ turu bu şekilde gizlenir.
+    // Adres ısıtması görünen satır prefetch'i ile yapılır. Parmak basışındaki
+    // ikinci çözüm aynı parça için çift ağ yarışı oluşturuyordu.
     return InkWell(
-      onTapDown: (_) => unawaited(YoutubeService.instance.prefetch(track.id)),
       onTap: () => onAction('play'),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),

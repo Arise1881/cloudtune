@@ -117,9 +117,11 @@ class JustAudioBackend implements AudioBackend {
   final Map<String, DateTime> _preparedAt = <String, DateTime>{};
   static const int _maxPrepared = 10;
   static const Duration _preparedTtl = Duration(minutes: 10);
-  // Hazırlanmış motoru aktife alırken tek bir native çağrı takılırsa kaynak
-  // değişimi kuyruğu kilitlenmesin. Controller üst sınırı daha da sıkıdır.
-  static const Duration _switchTimeout = Duration(seconds: 8);
+  // Hazırlanmış motoru aktife alırken setVolume/setSpeed native çağrıları
+  // bazı cihazlarda 8-15 sn takılabiliyordu; kullanıcı dokunuşu boyunca
+  // oynatıcı boş dönüyordu. Komutlar kısa süre beklenip play() hemen kuyruğa
+  // alınır; ayar geç gelirse ses yine başlar.
+  static const Duration _switchTimeout = Duration(milliseconds: 300);
   final Map<AudioPlayer, AndroidEqualizer> _equalizers =
       <AudioPlayer, AndroidEqualizer>{};
   bool _equalizerBroken = false;
@@ -374,30 +376,30 @@ class JustAudioBackend implements AudioBackend {
     }
     final outgoing = _active;
     final speed = outgoing.speed;
-    try {
-      await incoming.setVolume(1).timeout(_switchTimeout);
-      if ((speed - 1.0).abs() > 0.001) {
-        await incoming.setSpeed(speed).timeout(_switchTimeout);
-      }
-      // Referansı önce değiştir: yeni motordan gelecek ilk olaylar arayüze
-      // doğru aktif motor olarak yansır.
-      _active = incoming;
-      _currentDuration = incoming.duration;
-      _duration.add(_currentDuration);
-      unawaited(outgoing.pause().catchError((Object _) {}).whenComplete(
-          () => unawaited(outgoing.dispose().catchError((Object _) {}))));
-      _equalizers.remove(outgoing);
-      unawaited(incoming.play().catchError((Object e, StackTrace st) {
-        if (!_errors.isClosed) _errors.add(e);
-      }));
-      return true;
-    } catch (_) {
-      _active = outgoing;
-      _currentDuration = outgoing.duration;
-      _pool[key] = incoming;
-      _preparedAt[key] = preparedAt;
-      return false;
+    // Native ayar çağrıları takılırsa tüm geçiş bloklanmasın: kısa süre
+    // beklenir, sonra play() yine de gönderilir.
+    Future<void> applySettings() async {
+      try {
+        await incoming.setVolume(1).timeout(_switchTimeout);
+        if ((speed - 1.0).abs() > 0.001) {
+          await incoming.setSpeed(speed).timeout(_switchTimeout);
+        }
+      } catch (_) {}
     }
+
+    // Referansı önce değiştir: yeni motordan gelecek ilk olaylar arayüze
+    // doğru aktif motor olarak yansır.
+    _active = incoming;
+    _currentDuration = incoming.duration;
+    _duration.add(_currentDuration);
+    unawaited(applySettings());
+    unawaited(outgoing.pause().catchError((Object _) {}).whenComplete(
+        () => unawaited(outgoing.dispose().catchError((Object _) {}))));
+    _equalizers.remove(outgoing);
+    unawaited(incoming.play().catchError((Object e, StackTrace st) {
+      if (!_errors.isClosed) _errors.add(e);
+    }));
+    return true;
   }
 
   @override
@@ -407,15 +409,23 @@ class JustAudioBackend implements AudioBackend {
     Duration? initialPosition,
     Object? tag,
   }) async {
-    // Gain'i kaynak değişiminden önce sabitle; sonradan setVolume() bazı
-    // cihazlarda ilk parçayı sessiz bırakıyordu.
-    await _active.setVolume(1);
-    await _active.setAudioSource(
-      AudioSource.uri(uri, headers: headers, tag: tag),
-      initialPosition: initialPosition,
-      // setAudioSource tamponu beklemesin; play() yüklemeyi başlatır.
-      preload: false,
-    );
+    // Native setVolume/setAudioSource çağrıları bazı cihazlarda 15 sn'ye kadar
+    // takılıp oynatıcıyı boş döndürüyordu. Method channel sıralı olduğu için
+    // play() komutunu hemen kuyruğa almak yeterli;Future'ları beklemek gecikme
+    // yaratıyor. Hatalar errorStream'e iletilir, controller kurtarma yapar.
+    void forward(Object e, StackTrace _) {
+      if (!_errors.isClosed) _errors.add(e);
+    }
+
+    unawaited(_active.setVolume(1).catchError(forward));
+    unawaited(_active
+        .setAudioSource(
+          AudioSource.uri(uri, headers: headers, tag: tag),
+          initialPosition: initialPosition,
+          // setAudioSource tamponu beklemesin; play() yüklemeyi başlatır.
+          preload: false,
+        )
+        .catchError(forward));
     // Lazy preparation nedeniyle kaynak henüz tamponlanmamış olabilir; play()
     // çağrısı hazırlığı başlatır ve medya oturumu anında PLAYING olur.
     await play();

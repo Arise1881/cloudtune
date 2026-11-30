@@ -1270,6 +1270,16 @@ class YoutubeService {
     return future;
   }
 
+  /// Zaman aşımına uğrayan çözümün bookkeeping kaydını kaldırır. Ağ isteği
+  /// iptal edilemez; yalnızca sonraki dokunuşun bayat future'a bağlanması
+  /// engellenir. [future] kimliği eşleşmezse daha yeni bir çözüm korunur.
+  void dropResolve(String id, Future<Uri> future) {
+    if (identical(_resolving[id], future)) {
+      _resolving.remove(id);
+      _resolvingPriority.remove(id);
+    }
+  }
+
   /// Sonraki parçanın adresini arka planda ısıtır.
   Future<void> prefetch(String id) async {
     if (id.isEmpty || _cached(id) != null) return;
@@ -1304,7 +1314,19 @@ class YoutubeService {
       final checked = _uriCheckedAt[id];
       final needsCheck = checked == null ||
           DateTime.now().difference(checked) > _uriValidationTtl;
-      if (!needsCheck || await _isUriUsable(cached)) {
+      if (!needsCheck) return cached;
+      if (priority) {
+        // Kullanıcı dokunuşu 6 sn'ye kadar sürebilen Range-GET kontrolünde
+        // bekletilmez. Doğrulama arka planda sürer; URI bayatsa düşürülür.
+        _uriCheckedAt[id] = DateTime.now();
+        unawaited(() async {
+          if (!await _isUriUsable(cached) && identical(_cache[id], cached)) {
+            _dropUri(id);
+          }
+        }());
+        return cached;
+      }
+      if (await _isUriUsable(cached)) {
         _uriCheckedAt[id] = DateTime.now();
         return cached;
       }
