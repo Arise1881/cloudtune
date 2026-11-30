@@ -110,6 +110,24 @@ List<double> equalizerGains(String preset) => switch (preset) {
       _ => [0, 0, 0, 0, 0],
     };
 
+/// Android `AudioEffect` motoru bazı cihazlarda açılamıyor (HONOR/Android 15:
+/// `Cannot initialize effect engine ... Equalizer.<init> -3`). just_audio
+/// efekt kapalıyken bile native kaynak ayırdığı için bu hata oynatmayı
+/// durduruyordu. Android'de efekt zinciri tamamen kaldırıldı; gelen eski hata
+/// yine de oynatma hatası sayılmaz.
+bool isAudioEffectError(Object error) {
+  final text = error.toString().toLowerCase();
+  if (text.contains('cannot initialize effect engine')) return true;
+  if (text.contains('0bed4300-ddd6-11db-8f34-0002a5d5c51b')) return true;
+  return text.contains('audioeffect') && text.contains('equalizer');
+}
+
+/// Yeni `setAudioSource` eski yüklemeyi iptal ettiğinde just_audio bunu hata
+/// olarak yayınlar. Parça değişimi/zaman aşımı kurtarmasında normal olan bu
+/// olay oynatma hatası değildir; aksi halde kurtarma döngüsü oluşur.
+bool isBenignPlaybackError(Object error) =>
+    error.toString().toLowerCase().contains('loading interrupted');
+
 class JustAudioBackend implements AudioBackend {
   // Aktif motor + dokunma öncesi tamponlanmış motor havuzu. Hazır parça
   // seçildiğinde o motor aktife geçer; yeni akışın ilk paketini beklemeden
@@ -129,10 +147,6 @@ class JustAudioBackend implements AudioBackend {
   // play() çağrısıyla gerçek native play komutu gönderilir. Bu yüzden tampon
   // bitimi beklenmez; ilk paketle ses başlar.
   static const Duration _playCommandDelay = Duration(milliseconds: 20);
-  final Map<AudioPlayer, AndroidEqualizer> _equalizers =
-      <AudioPlayer, AndroidEqualizer>{};
-  bool _equalizerBroken = false;
-
   final StreamController<bool> _playing = StreamController<bool>.broadcast();
   final StreamController<Duration> _position =
       StreamController<Duration>.broadcast();
@@ -148,33 +162,17 @@ class JustAudioBackend implements AudioBackend {
     _bind(_active);
   }
 
-  AudioPlayer _newPlayer() {
-    AndroidEqualizer? equalizer;
-    final player = Platform.isAndroid && !_equalizerBroken
-        ? () {
-            // Ekolayzer yalnızca Android zincirine eklenir; kapalıyken efekt
-            // takılırsa bazı cihazlarda çizirti/underrun oluşuyordu.
-            equalizer = AndroidEqualizer();
-            return AudioPlayer(
-              audioPipeline: AudioPipeline(androidAudioEffects: [equalizer!]),
-              // Hazırlığı play()'e bırakır: setAudioSource tamponu beklemeden
-              // döner, ilk ses karesi gelmeden önce oturum PLAYING'e geçer.
-              useLazyPreparation: true,
-              // just_audio varsayılan olarak header'ları 127.0.0.1 üzerinden
-              // düz metin proxy ile gönderir. NSC cleartext kapalı olduğu için
-              // bu, her parçada "Source error" üretiyordu. Android ExoPlayer
-              // ve iOS AVPlayer header'ları doğrudan destekliyor.
-              useProxyForRequestHeaders: false,
-            );
-          }()
-        : AudioPlayer(
-            useLazyPreparation: true,
-            useProxyForRequestHeaders: false,
-          );
-    final eq = equalizer;
-    if (eq != null) _equalizers[player] = eq;
-    return player;
-  }
+  // Android efekt zinciri native ses motorunu ayırıp bazı cihazlarda
+  // oynatmayı kilitliyordu. Efektsiz motor her zaman
+  // çalışır; Linux'ta media_kit kendi equalizer filtresini uygular.
+  AudioPlayer _newPlayer() => AudioPlayer(
+        // Hazırlığı play()'e bırakır: setAudioSource tamponu beklemeden döner,
+        // ilk ses karesi gelmeden önce oturum PLAYING'e geçer.
+        useLazyPreparation: true,
+        // just_audio varsayılan olarak header'ları 127.0.0.1 üzerinden düz
+        // metin proxy ile gönderir; Android/iOS header'ları doğrudan alır.
+        useProxyForRequestHeaders: false,
+      );
 
   /// Yalnızca aktif motorun olayları dışarıya taşınır. Yedek motor tamponlanırken
   /// ürettiği konum/hata olayları arayüzü bozmasın.
@@ -197,6 +195,9 @@ class JustAudioBackend implements AudioBackend {
     player.playbackEventStream.listen(
       (_) {},
       onError: (Object error, StackTrace _) {
+        // Parça geçişinde eski load iptal edilir; bunu hata sayarsak her
+        // geçiş yeni bir recovery başlatır ve sesler üst üste biner.
+        if (isBenignPlaybackError(error) || isAudioEffectError(error)) return;
         if (identical(player, _active)) _errors.add(error);
       },
     );
@@ -268,8 +269,23 @@ class JustAudioBackend implements AudioBackend {
   void _dropPrepared(String key, AudioPlayer player) {
     _pool.remove(key);
     _preparedAt.remove(key);
-    _equalizers.remove(player);
-    unawaited(player.dispose().catchError((Object _) {}));
+    unawaited(_disposeSilently(player));
+  }
+
+  /// Havuzdaki/aktif olmayan motor ses çıkarmadan kapanır. `dispose()` tek
+  /// başına native oturumu bırakmayı geciktirebildiği için önce `stop()`.
+  Future<void> _disposeSilently(AudioPlayer player) async {
+    try {
+      await player.stop().timeout(const Duration(milliseconds: 150));
+    } catch (_) {}
+    try {
+      await player.dispose();
+    } catch (_) {}
+  }
+
+  void _forwardPlatformError(Object error) {
+    if (isBenignPlaybackError(error) || isAudioEffectError(error)) return;
+    if (!_errors.isClosed) _errors.add(error);
   }
 
   @override
@@ -363,8 +379,7 @@ class JustAudioBackend implements AudioBackend {
       if (_tokens[key] == token) _tokens.remove(key);
       if (!_pool.containsKey(key)) {
         _preparedAt.remove(key);
-        _equalizers.remove(player);
-        unawaited(player.dispose().catchError((Object _) {}));
+        unawaited(_disposeSilently(player));
       }
     }
     return false;
@@ -389,8 +404,7 @@ class JustAudioBackend implements AudioBackend {
     final expired = preparedAt == null ||
         DateTime.now().difference(preparedAt) > _preparedTtl;
     if (expired || _mapState(incoming.playerState) == PlaybackStatus.completed) {
-      _equalizers.remove(incoming);
-      unawaited(incoming.dispose().catchError((Object _) {}));
+      unawaited(_disposeSilently(incoming));
       return false;
     }
     final outgoing = _active;
@@ -403,11 +417,12 @@ class JustAudioBackend implements AudioBackend {
     // Hazır motor zaten volume 1 ile park edildi. Burada setVolume çağrısı
     // yapılmaz: native kuyruk takılırsa ilk ses 8-15 sn gecikiyordu. Hız
     // ayarı play()'den sonra ve bloklamadan uygulanır.
-    unawaited(outgoing.pause().catchError((Object _) {}).whenComplete(
-        () => unawaited(outgoing.dispose().catchError((Object _) {}))));
-    _equalizers.remove(outgoing);
+    // Eski motor tamamen susturulmadan yenisini başlatmak iki parçanın aynı
+    // anda duyulmasına yol açıyordu. stop() kısa üst sınırla beklenir (<1 sn
+    // geçiş bütçesi korunur).
+    await _disposeSilently(outgoing);
     unawaited(incoming.play().catchError((Object e, StackTrace st) {
-      if (!_errors.isClosed) _errors.add(e);
+      _forwardPlatformError(e);
     }));
     if ((speed - 1.0).abs() > 0.001) {
       unawaited(incoming
@@ -427,9 +442,7 @@ class JustAudioBackend implements AudioBackend {
   }) async {
     // setVolume native çağrısı bazı cihazlarda takılabiliyor; dokunmayı
     // bloklamaz. Hata errorStream'e iletilir, controller kurtarma yapar.
-    void forward(Object e, StackTrace _) {
-      if (!_errors.isClosed) _errors.add(e);
-    }
+    void forward(Object e, StackTrace _) => _forwardPlatformError(e);
 
     // Zaten 1 ise gereksiz native çağrı yapılmaz; method channel kuyruğu
     // bazı cihazlarda 8-15 sn takılıp ilk sesi geciktiriyordu.
@@ -466,7 +479,7 @@ class JustAudioBackend implements AudioBackend {
     // Komutu hemen iletip çalar akışını bloklamayız; başlatma hatasını
     // errorStream'e iletiriz ki controller takılı kalmasın.
     unawaited(_active.play().catchError((Object e, StackTrace st) {
-      if (!_errors.isClosed) _errors.add(e);
+      _forwardPlatformError(e);
     }));
   }
 
@@ -478,44 +491,12 @@ class JustAudioBackend implements AudioBackend {
 
   @override
   Future<void> applyEqualizer(bool enabled, String preset) async {
-    // Havuz hazırlığı/dispose işlemleri await aralığında _equalizers'ı
-    // değiştirebiliyor. Canlı haritayı gezmek "Concurrent modification"
-    // hatası veriyordu; anlık görüntü üzerinde çalışılır.
-    final targets = _equalizers.values.toList(growable: false);
-    for (final eq in targets) {
-      try {
-        await eq.setEnabled(enabled);
-        if (!enabled) continue;
-        final bands = (await eq.parameters).bands;
-        if (bands.isEmpty) continue;
-        final gains = equalizerGains(preset);
-        for (var i = 0; i < bands.length; i++) {
-          await bands[i].setGain(gains[i % gains.length]);
-        }
-      } catch (_) {}
-    }
+    // Android efekt motoru bazı cihazlarda açılamadığı için zincir kaldırıldı.
+    // Linux media_kit kendi filtresini uygular; burada yapılacak bir şey yok.
   }
 
   @override
-  Future<void> disableEqualizerEffects() async {
-    if (_equalizerBroken) return;
-    _equalizerBroken = true;
-    _equalizers.clear();
-    // Havuzdaki motorlar equalizer içeriyor olabilir; temizle.
-    for (final entry in _pool.entries.toList(growable: false)) {
-      final player = entry.value;
-      _pool.remove(entry.key);
-      _preparedAt.remove(entry.key);
-      _preparing.remove(entry.key);
-      unawaited(player.dispose().catchError((Object _) {}));
-    }
-    // Aktif motoru equalizer'sız yeniden oluştur. Kaynak PlayerController
-    // tarafından retry/open yoluyla tekrar kurulur.
-    final old = _active;
-    _active = _newPlayer();
-    _bind(_active);
-    unawaited(old.dispose().catchError((Object _) {}));
-  }
+  Future<void> disableEqualizerEffects() async {}
 }
 
 /// Linux ses motoru. `media_kit_libs_linux` paketi libmpv binary'sini

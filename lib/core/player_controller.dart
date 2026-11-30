@@ -1116,6 +1116,10 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   Future<void> _onPlaybackError(Object error) async {
     if (kDebugMode) debugPrint('CT playback error: $error');
+    // Android efekt motoru hatası ve iptal edilen eski yükleme oynatma
+    // hatası değildir. Bunları kurtarmak aynı parçayı yeniden açıp sesleri
+    // üst üste bindiriyor.
+    if (isAudioEffectError(error) || isBenignPlaybackError(error)) return;
     final track = current;
     if (_recovering || track == null) return;
 

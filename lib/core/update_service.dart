@@ -111,6 +111,24 @@ class UpdateInfo {
   });
 }
 
+/// `flutter build apk --split-per-abi` build numarasına ABI ofseti ekler
+/// (arm64 2000, armeabi 2001, x86_64 2002, x86 2003). Cihaz bu bölünmüş
+/// numarayı bildirdiği için manifestteki taban build ile karşılaştırma
+/// yanlış "güncel" sonucu veriyordu.
+int normalizedInstalledBuildCode(int installed) {
+  if (installed < 2000) return installed;
+  for (var offset = 2000; offset <= 2003; offset++) {
+    final base = installed - offset;
+    if (base > 0 && base < 2000) return base;
+  }
+  return installed;
+}
+
+bool isNewerBuildCode(int latest, int installed) {
+  if (latest <= 0 || installed <= 0) return false;
+  return latest > normalizedInstalledBuildCode(installed);
+}
+
 /// Fetches the published manifest, compares versions and installs an APK.
 class UpdateService extends ChangeNotifier with WidgetsBindingObserver {
   UpdateService._() {
@@ -201,7 +219,7 @@ class UpdateService extends ChangeNotifier with WidgetsBindingObserver {
     final byVersion = _cmpVersion(info.version, _installedVersion);
     if (byVersion != 0) return byVersion > 0;
     if (info.versionCode > 0 && _installedBuild > 0) {
-      return info.versionCode > _installedBuild;
+      return isNewerBuildCode(info.versionCode, _installedBuild);
     }
     return false;
   }
