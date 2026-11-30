@@ -18,12 +18,15 @@ Açık kaynak, reklamsız müzik çalar. Şarkılar **doğrudan cihazdan YouTube
 
 > **Hangi APK?** Cihazınızın mimarisini bilmiyorsanız `CloudTune-universal.apk`'yı indirin. Uygulama içi güncelleyici cihazın ABI'sini algılar (`Abi.current`) ve doğru paketi seçer; uygun paket yoksa evrensel APK'ya düşer.
 
-## Son güncelleme (3.0.83+284)
+## Son güncelleme (3.0.86+287)
 
-- **Sessiz çalma düzeltildi:** 3.0.65 stall watchdog'u geri geldi. `PLAYING` görünüp konum ilerlemeyen parçalarda 2,5 sn içinde native `pause→play`, ilerleme yoksa 6 sn içinde aynı parçaya tek retry; ikinci duraklamada anlaşılır hata.
-- **Hızlı açılış ve geçiş:** 3.0.65 öncelikli URI çözümü, 600 ms visitorData limiti ve hazır googlevideo URI fast-path'i korunur. Hazır motorla farklı iki parça arası geçiş 16–18 ms; ilk açılış ~1,5 sn.
-- **Wi-Fi / mobil:** Öncelikli çözüm arka plan semaphore'unu atlar; arka planda tampon profili Wi-Fi'de 5, mobil veride 3 karttır. Watchdog ek ağ turu açmaz, yalnızca yerel komut ve gerekiyorsa tek retry kullanır. Mobil veride Invidious örnekleri kapalı/captcha verdiğinde Piped arama yedeği devreye girer.
-- **Doğrulama:** `flutter analyze`, `flutter test` (111 test) ve emülatörde en az 10 parçalı Wi-Fi + mobil veri akışı; her parçada ses konumu ilerledi, sessiz `PLAYING` görülmedi.
+- **Eski ses karışması düzeltildi:** Next/prev ve önizlemede eski motor kaynak açılmadan `stopActive()` ile susturuluyor; başlık/görsel değişip önceki parçanın çalmaya devam etmesi engellendi. Aynı anda iki `AudioTrack` oluşması da ikinci stop ve uzatılan stop timeout ile önlendi.
+- **Takılan parça kullanıcıyı kilitlemiyor:** `PLAYING` görünüp konum ilerlemeyen kaynakta 1,5 sn içinde yerel `pause→play`, ilerleme yoksa 4 sn içinde kuyrukta sonraki çalınabilir parçaya geçiliyor. Hata ekranında bekleme yok.
+- **Kısıtlı parça kurtarması:** Tüm kurtarma yolları tükenince sonraki çalınabilir parça seçiliyor; başarısız parça otomatik olarak tekrar denenmiyor, elle yeniden seçim taze deneme hakkı veriyor. `WEB_EMBEDDED_PLAYER` ve `TVHTML5_SIMPLY_EMBEDDED_PLAYER` istemcileri eklendi.
+- **Kuyruk sonu:** Normal next’te parça sıfırlanmadan açılıyor; yalnızca kuyruk gerçekten bitip genişlemediyse aynı parça yeniden başlatılmıyor.
+- **Android 15 uyumu:** HONOR `REA-NX9` üzerinde sessiz çalmaya yol açan `AndroidEqualizer`/`AudioPipeline` etkisi tamamen kaldırıldı; `Cannot initialize effect engine ... Error: -3` ve `Loading interrupted` hataları kurtarma dışında tutuluyor.
+- **Hızlı açılış ve geçiş:** Öncelikli URI çözümü, 600 ms visitorData limiti ve hazır googlevideo URI fast-path'i korunur. Wi-Fi’de iki paralel hazırlıkla next/prev ağ turuna bağlı kalınmıyor.
+- **Doğrulama:** `flutter analyze` temiz, `flutter test` 120/120 geçti. Gerçek HONOR cihazda Wi-Fi ve mobil veri ile kapsamlı geçiş testi yapıldı; kullanıcı doğrulaması temiz. Otomatik örnekte eski ses, üst üste ses ve kötü log görülmedi; yavaş tampon satırları ayrı raporlandı.
 
 ---
 
@@ -141,7 +144,7 @@ Loglar yalnızca cihazda `repair_bot_logs.json` dosyasına yazılır; e-posta ve
 ```
 README.md                  Bu dosya: özellikler, kurulum, uyum, güncelleme, gizlilik
 LICENSE                    MIT lisans
-pubspec.yaml / pubspec.lock  Flutter bağımlılıkları ve sürüm (3.0.55+256)
+pubspec.yaml / pubspec.lock  Flutter bağımlılıkları ve sürüm (3.0.86+287)
 analysis_options.yaml      Dart/Flutter linter kuralları
 .metadata                  Flutter proje metadata
 release.sh                 Build → analyze/test → artifact → GitHub release → push
