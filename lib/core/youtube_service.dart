@@ -1984,5 +1984,36 @@ class YoutubeService {
       'ua':
           'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36',
     },
+    {
+      'key': 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8',
+      'name': 'WEB_EMBEDDED_PLAYER',
+      'version': '1.20250310.01.00',
+      'client': {
+        'clientName': 'WEB_EMBEDDED_PLAYER',
+        'clientVersion': '1.20250310.01.00',
+        'clientScreen': 'EMBED',
+        'hl': 'en',
+        'gl': 'US',
+        'timeZone': 'UTC',
+        'utcOffsetMinutes': 0,
+      },
+      'ua':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+    },
+    {
+      'key': 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8',
+      'name': 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      'version': '2.0',
+      'client': {
+        'clientName': 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+        'clientVersion': '2.0',
+        'clientScreen': 'EMBED',
+        'hl': 'en',
+        'gl': 'US',
+        'timeZone': 'UTC',
+        'utcOffsetMinutes': 0,
+      },
+      'ua': 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+    },
   ];
 }

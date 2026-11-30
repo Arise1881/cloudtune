@@ -137,6 +137,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   int _stallRetries = 0;
   String? _streamRecoveryTrackId;
   int _streamRecoveryAttempts = 0;
+  // YouTube'da bölge/yaş/kaynak kısıtı olan parçalar tekrar tekrar seçilmesin.
+  // Kuyrukta bir sonraki çalınabilir parçaya geçmek için kullanılır.
+  final Set<String> _unplayableIds = <String>{};
   bool _userPaused = false;
   Duration? _lastActivePosition;
   String? _error;
@@ -172,6 +175,29 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   /// profilde hazır tutulur; mobil veride ek ileri tampon sınırlandırılır.
   static int preloadLookahead({required bool mobileData}) =>
       mobileData ? 1 : _lookahead;
+
+  /// Tüm kurtarma yolları tükenen parçadan sonra kuyrukta çalınabilir bir
+  /// sonraki parça seçer. Başa sarar, daha önce başarısız olanları atlar;
+  /// hepsi başarısızsa null döner ve kullanıcıya hata gösterilir.
+  static int? recoverySkipIndex({
+    required int currentIndex,
+    required List<String> ids,
+    required Set<String> failedIds,
+  }) {
+    if (ids.length < 2 || currentIndex < 0 || currentIndex >= ids.length) {
+      return null;
+    }
+    for (var step = 1; step < ids.length; step++) {
+      final index = (currentIndex + step) % ids.length;
+      final id = ids[index];
+      if (id.isEmpty || id == ids[currentIndex] || failedIds.contains(id)) {
+        continue;
+      }
+      return index;
+    }
+    return null;
+  }
+
   final Set<String> _preloaded = <String>{};
   int _activePreloads = 0;
   // Her feed bölümü ayrıca prepareVisible() çağırıyor; tek kuyruk olmadan
@@ -272,6 +298,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     final safeIndex = startIndex.clamp(0, tracks.length - 1);
     _queue = List<Track>.unmodifiable(tracks);
     _originalQueue = _queue;
+    _unplayableIds.clear();
     _index = safeIndex;
     _shuffleMode = false;
     _radioMode = radio && Library.instance.radioEnabled;
@@ -313,6 +340,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     final generation = ++_generation;
 
     _index = index;
+    // Kullanıcı bu parçayı elle yeniden seçtiyse bir önceki başarısızlık
+    // kaydını sil; taze deneme hakkı verilmiş olur.
+    _unplayableIds.remove(_queue[index].id);
     _loading = true;
     _error = null;
     _errorDetail = null;
@@ -410,6 +440,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       // Motor PLAYING bildirip konum ilerletmediğinde (sessiz play) watchdog
       // devreye girer; ilerleme varsa timer hiçbir şey yapmadan kapanır.
       _startStallWatch(track.id, transition, generation);
+      _unplayableIds.remove(track.id);
       unawaited(Library.instance.remember(track));
       // İlk tamponun bir kısmı gelir gelmez sonraki parçayı ısıt. 4 sn
       // beklemek radyo geçişinde adresin soğuk kalmasına yol açıyordu;
@@ -720,6 +751,35 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         code = 'offline';
       }
     } catch (_) {}
+
+    // Bazı YouTube videoları bölge/yaş/kaynak kısıtı nedeniyle hiçbir istemci
+    // ile çözülemez. Kuyrukta başka parça varsa kullanıcıyı hata ekranında
+    // bırakmayıp bir sonraki çalınabilir parçaya geç. Aynı parçayı tekrar
+    // denemek yalnızca tek parçalı kuyrukta / bağlantı yoksa kalır.
+    if (code != 'offline' && !_isStale(transition, generation)) {
+      final skipTo = recoverySkipIndex(
+        currentIndex: _index,
+        ids: _queue.map((t) => t.id).toList(growable: false),
+        failedIds: _unplayableIds,
+      );
+      if (skipTo != null) {
+        _unplayableIds.add(track.id);
+        unawaited(RepairBot.instance.reportEvent('playback_unavailable_skip', {
+          'video_id': track.id,
+          'next_video_id': _queue[skipTo].id,
+          'blocked': blocked,
+          'error': resolveError?.toString(),
+        }));
+        _loading = true;
+        _error = null;
+        _errorDetail = null;
+        _broadcast();
+        notifyListeners();
+        await _playAt(skipTo, retry: true);
+        return;
+      }
+    }
+
     _loading = false;
     _error = code;
     _errorDetail = resolveError?.toString();
@@ -733,7 +793,6 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _broadcast();
     notifyListeners();
     // Cold-start/temporary resolve failures: one delayed retry for same track.
-    // No auto-skip - only retries same selection.
     if (retry && code != 'offline' && !_isStale(transition, generation)) {
       final idx = _index;
       Future<void>.delayed(const Duration(seconds: 2), () async {
