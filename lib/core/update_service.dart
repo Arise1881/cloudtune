@@ -112,14 +112,16 @@ class UpdateInfo {
 }
 
 /// `flutter build apk --split-per-abi` build numarasına ABI ofseti ekler
-/// (arm64 2000, armeabi 2001, x86_64 2002, x86 2003). Cihaz bu bölünmüş
+/// (armeabi 1000, arm64 2000, x86 3000, x86_64 4000). Cihaz bu bölünmüş
 /// numarayı bildirdiği için manifestteki taban build ile karşılaştırma
 /// yanlış "güncel" sonucu veriyordu.
+const List<int> _splitAbiOffsets = <int>[1000, 2000, 3000, 4000];
+
 int normalizedInstalledBuildCode(int installed) {
-  if (installed < 2000) return installed;
-  for (var offset = 2000; offset <= 2003; offset++) {
+  if (installed < 1000) return installed;
+  for (final offset in _splitAbiOffsets) {
     final base = installed - offset;
-    if (base > 0 && base < 2000) return base;
+    if (base > 0 && base <= 1000) return base;
   }
   return installed;
 }
