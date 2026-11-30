@@ -67,4 +67,36 @@ void main() {
       );
     });
   });
+
+  group('next önizlemesi', () {
+    test('normal geçişte hedef zaten _index olsa da parça açılır', () {
+      expect(
+        PlayerController.keepCurrentOnAdvance(
+          queueEndRequested: false,
+          targetEqualsCurrent: true,
+          playing: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('kuyruk sonu genişlemediyse aynı parça sıfırlanmaz', () {
+      expect(
+        PlayerController.keepCurrentOnAdvance(
+          queueEndRequested: true,
+          targetEqualsCurrent: true,
+          playing: true,
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerController.keepCurrentOnAdvance(
+          queueEndRequested: true,
+          targetEqualsCurrent: false,
+          playing: true,
+        ),
+        isFalse,
+      );
+    });
+  });
 }

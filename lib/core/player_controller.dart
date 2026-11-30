@@ -1376,6 +1376,16 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     return (base + effective).clamp(0, length - 1);
   }
 
+  /// Önizleme hedefi çoktan `_index`'e yazdığı için normal next'te
+  /// `target == _index` doğaldır. Yalnızca kuyruk sonu genişlemediyse aynı
+  /// parçayı yeniden açmadan çalmaya devam edilir.
+  static bool keepCurrentOnAdvance({
+    required bool queueEndRequested,
+    required bool targetEqualsCurrent,
+    required bool playing,
+  }) =>
+      queueEndRequested && targetEqualsCurrent && playing;
+
   int _advanceTargetIndex(
     int base,
     int steps, {
@@ -1487,9 +1497,10 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     // İleri yönde kuyruk sonu aşıldıysa öneri isteğini kısa süre bekler.
     // Genişleme yetişmezse aynı parçayı sıfırlamak yerine çalmaya devam et.
     final effective = seekAbsorbed ? steps + 1 : steps;
-    if (base + effective >= _queue.length &&
+    final queueEndRequested = base + effective >= _queue.length &&
         _repeatMode != RepeatMode.all &&
-        _radioUsable) {
+        _radioUsable;
+    if (queueEndRequested) {
       await _extendRadio().timeout(
         const Duration(seconds: 3),
         onTimeout: () {},
@@ -1502,8 +1513,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     }
 
     if (target < 0) return;
-    if (target == _index && _player.playing) {
-      // Radyo genişlemediyse kullanıcıyı aynı parçanın başında tutma.
+    // Önizleme _index'i hedefe çoktan taşıdı. Yalnızca kuyruk sonunda yeni
+    // öneri gelmediyse aynı parçayı sıfırlama; normal next'te mutlaka aç.
+    if (keepCurrentOnAdvance(
+      queueEndRequested: queueEndRequested,
+      targetEqualsCurrent: target == _index,
+      playing: _player.playing,
+    )) {
       _loading = false;
       _broadcast();
       notifyListeners();
