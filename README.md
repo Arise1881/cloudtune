@@ -18,7 +18,7 @@ Açık kaynak, reklamsız müzik çalar. Şarkılar **doğrudan cihazdan YouTube
 
 > **Hangi APK?** Cihazınızın mimarisini bilmiyorsanız `CloudTune-universal.apk`'yı indirin. Uygulama içi güncelleyici cihazın ABI'sini algılar (`Abi.current`) ve doğru paketi seçer; uygun paket yoksa evrensel APK'ya düşer.
 
-## Son güncelleme (3.0.82+283)
+## Son güncelleme (3.0.83+284)
 
 - **Sessiz çalma düzeltildi:** 3.0.65 stall watchdog'u geri geldi. `PLAYING` görünüp konum ilerlemeyen parçalarda 2,5 sn içinde native `pause→play`, ilerleme yoksa 6 sn içinde aynı parçaya tek retry; ikinci duraklamada anlaşılır hata.
 - **Hızlı açılış ve geçiş:** 3.0.65 öncelikli URI çözümü, 600 ms visitorData limiti ve hazır googlevideo URI fast-path'i korunur. Hazır motorla farklı iki parça arası geçiş 16–18 ms; ilk açılış ~1,5 sn.
