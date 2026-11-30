@@ -52,8 +52,16 @@ Future<void> main() async {
       androidNotificationOngoing: false,
       androidStopForegroundOnPause: false,
       androidNotificationIcon: 'mipmap/ic_launcher',
+      androidNotificationClickStartsActivity: true,
     ),
   );
+  // İlk açılışta contentIntent null olabilir (audio_service bug).
+  // Zorla ayarla ki bildirim/sihirli kapsül tıklaması uygulamayı açsın.
+  Future.delayed(const Duration(milliseconds: 500), () async {
+    try {
+      await const MethodChannel('cloudtune/app').invokeMethod('ensureNotificationClick');
+    } catch (_) {}
+  });
   // 3.0.65 hızlı açılış: ses oturumu yerel ayarı UI'yı bloklamasın.
   // Parça dokunulana kadar native configure tamamlanır; ilk play garanti edilir.
   unawaited(PlayerController.instance.initAudioSession());

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
+import android.app.PendingIntent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
@@ -142,6 +143,38 @@ class MainActivity : AudioServiceActivity() {
                             result.success(true)
                         } catch (e: Exception) {
                             result.error("bring_to_front_failed", e.message, null)
+                        }
+                    }
+                    "ensureNotificationClick" -> {
+                        try {
+                            val audioServiceClass = Class.forName("com.ryanheise.audioservice.AudioService")
+                            val instanceField = audioServiceClass.getDeclaredField("instance")
+                            instanceField.isAccessible = true
+                            val instance = instanceField.get(null)
+                            if (instance != null) {
+                                // contentIntent static field'ini bul
+                                val contentIntentField = audioServiceClass.getDeclaredField("contentIntent")
+                                contentIntentField.isAccessible = true
+                                val currentIntent = contentIntentField.get(null)
+                                if (currentIntent == null) {
+                                    // Yeni PendingIntent oluştur
+                                    val context = this.applicationContext
+                                    val intent = Intent(context, MainActivity::class.java)
+                                    intent.action = "com.ryanheise.audioservice.NOTIFICATION_CLICK"
+                                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                                    val pi = PendingIntent.getActivity(context, 1000, intent, flags)
+                                    contentIntentField.set(null, pi)
+                                }
+                                // mediaSession.setSessionActivity çağır
+                                val setSessionActivityMethod = audioServiceClass.getDeclaredMethod("setSessionActivity", PendingIntent::class.java)
+                                setSessionActivityMethod.isAccessible = true
+                                setSessionActivityMethod.invoke(instance, contentIntentField.get(null))
+                                result.success(true)
+                            } else {
+                                result.success(false)
+                            }
+                        } catch (e: Exception) {
+                            result.error("ensure_failed", "${e.message}", null)
                         }
                     }
                     else -> result.notImplemented()
