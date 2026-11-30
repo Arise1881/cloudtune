@@ -301,6 +301,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     int index, {
     Duration? resumeAt,
     bool retry = true,
+    bool forceFresh = false,
   }) async {
     if (index < 0 || index >= _queue.length) return;
     // Başka bir parça doğrudan seçildiyse bekleyen next/prev grubu artık
@@ -326,7 +327,15 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     Object? resolveError;
     Uri? uri;
     try {
-      uri = await _resolveTrack(track);
+      // 403 sonrası track.sourceUrl de bayat olabilir; önbelleği değil
+      // doğrudan taze çözümü zorla kullan.
+      if (forceFresh) {
+        uri = await YoutubeService.instance
+            .forceDirect(track.id)
+            .timeout(_resolveTimeout);
+      } else {
+        uri = await _resolveTrack(track);
+      }
     } catch (error) {
       resolveError = error;
     }
@@ -731,7 +740,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         if (_isStale(transition, generation)) return;
         if (current?.id != track.id || _index != idx) return;
         if (_player.playing) return;
-        await _playAt(idx, resumeAt: resumeAt, retry: false);
+        await _playAt(idx, resumeAt: resumeAt, retry: false, forceFresh: true);
       });
     }
   }
@@ -1139,7 +1148,12 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       YoutubeService.instance.clearCache();
       _player.dropPrepared(track.id);
       _preloaded.remove(track.id);
-      await _playAt(_index, resumeAt: _player.position, retry: true);
+      await _playAt(
+        _index,
+        resumeAt: _player.position,
+        retry: true,
+        forceFresh: true,
+      );
     } finally {
       _recovering = false;
       _broadcast();
