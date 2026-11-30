@@ -98,5 +98,24 @@ void main() {
         isFalse,
       );
     });
+
+    test('önizleme susturduysa dokunuş anındaki durum kullanılır', () {
+      expect(
+        PlayerController.keepCurrentOnAdvance(
+          queueEndRequested: true,
+          targetEqualsCurrent: true,
+          playing: true,
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerController.keepCurrentOnAdvance(
+          queueEndRequested: true,
+          targetEqualsCurrent: true,
+          playing: false,
+        ),
+        isFalse,
+      );
+    });
   });
 }

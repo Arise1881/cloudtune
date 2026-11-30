@@ -54,4 +54,124 @@ void main() {
       expect(target(base: 0, steps: 1, length: 0), -1);
     });
   });
+
+  group('bildirim/kapsül tuşları', () {
+    test('kuyruk sonunda ileri radyo veya tekrar ile etkin kalır', () {
+      expect(
+        PlayerController.advanceAvailable(
+          index: 19,
+          length: 20,
+          repeatAll: false,
+          radioUsable: false,
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerController.advanceAvailable(
+          index: 19,
+          length: 20,
+          repeatAll: false,
+          radioUsable: true,
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerController.advanceAvailable(
+          index: 19,
+          length: 20,
+          repeatAll: true,
+          radioUsable: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('ilk parçada geri yalnızca tekrar açıkken etkin kalır', () {
+      expect(
+        PlayerController.retreatAvailable(
+          index: 0,
+          length: 20,
+          repeatAll: false,
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerController.retreatAvailable(
+          index: 0,
+          length: 20,
+          repeatAll: true,
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerController.retreatAvailable(
+          index: 5,
+          length: 20,
+          repeatAll: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('boş kuyrukta tuş görünmez', () {
+      expect(
+        PlayerController.advanceAvailable(
+          index: -1,
+          length: 0,
+          repeatAll: true,
+          radioUsable: true,
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerController.retreatAvailable(
+          index: -1,
+          length: 0,
+          repeatAll: true,
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('geri dokunuşu başa dönme', () {
+    test('önceki parça tuşu konum ne olursa olsun parçaya geçer', () {
+      expect(
+        PlayerController.shouldAbsorbSeek(
+          absorbSeek: false,
+          delta: -1,
+          position: const Duration(seconds: 30),
+        ),
+        isFalse,
+      );
+      expect(target(base: 6, steps: -1, length: 20, seekAbsorbed: false), 5);
+    });
+
+    test('medya tuşu 4 saniyeden sonra başa dönme olarak yutulur', () {
+      expect(
+        PlayerController.shouldAbsorbSeek(
+          absorbSeek: true,
+          delta: -1,
+          position: const Duration(seconds: 30),
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerController.shouldAbsorbSeek(
+          absorbSeek: true,
+          delta: -1,
+          position: const Duration(seconds: 2),
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerController.shouldAbsorbSeek(
+          absorbSeek: true,
+          delta: 1,
+          position: const Duration(seconds: 30),
+        ),
+        isFalse,
+      );
+    });
+  });
 }

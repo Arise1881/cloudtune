@@ -18,7 +18,15 @@ Açık kaynak, reklamsız müzik çalar. Şarkılar **doğrudan cihazdan YouTube
 
 > **Hangi APK?** Cihazınızın mimarisini bilmiyorsanız `CloudTune-universal.apk`'yı indirin. Uygulama içi güncelleyici cihazın ABI'sini algılar (`Abi.current`) ve doğru paketi seçer; uygun paket yoksa evrensel APK'ya düşer.
 
-## Son güncelleme (3.0.86+287)
+## Son güncelleme (3.0.87+288)
+- **Önceki tuşu gerçekten önceki parçaya geçiyor:** Bildirim, kilit ekranı ve sihirli kapsülde konum 4 sn geçmiş olsa bile şarkı başa sarılmıyor; her dokunuş bir önceki parçayı açıyor.
+- **Kuyruk sonu tuşları:** Radyo açıkken ileri, tekrar “tümü” açıkken her iki yön kullanılabilir; tuşlar kilitli/görünmez kalmıyor.
+- **Senkron geçiş:** Dokunuş anında başlık, kapak ve `buffering` durumu aynı anda yayınlanıyor. Eski motoru susturma komutu arayüzü bloklamıyor; kuyruk listesi her geçişte yeniden serileştirilmiyor.
+- **Peş peşe skip:** Tüm dokunuşlar atomik tek grupta toplanıyor, tek net hedef açılıyor. Çift `stopActive`, sessiz kalma ve kilitlenme giderildi.
+- **Doğrulama:** `flutter analyze` temiz, `flutter test` 126/126 geçti. HONOR `REA-NX9` üzerinde bildirim/kapsül ileri-geri ve hızlı skip senaryoları doğrulandı.
+
+### 3.0.86+287 (önceki sürüm)
+
 
 - **Eski ses karışması düzeltildi:** Next/prev ve önizlemede eski motor kaynak açılmadan `stopActive()` ile susturuluyor; başlık/görsel değişip önceki parçanın çalmaya devam etmesi engellendi. Aynı anda iki `AudioTrack` oluşması da ikinci stop ve uzatılan stop timeout ile önlendi.
 - **Takılan parça kullanıcıyı kilitlemiyor:** `PLAYING` görünüp konum ilerlemeyen kaynakta 1,5 sn içinde yerel `pause→play`, ilerleme yoksa 4 sn içinde kuyrukta sonraki çalınabilir parçaya geçiliyor. Hata ekranında bekleme yok.
@@ -144,7 +152,7 @@ Loglar yalnızca cihazda `repair_bot_logs.json` dosyasına yazılır; e-posta ve
 ```
 README.md                  Bu dosya: özellikler, kurulum, uyum, güncelleme, gizlilik
 LICENSE                    MIT lisans
-pubspec.yaml / pubspec.lock  Flutter bağımlılıkları ve sürüm (3.0.86+287)
+pubspec.yaml / pubspec.lock  Flutter bağımlılıkları ve sürüm (3.0.87+288)
 analysis_options.yaml      Dart/Flutter linter kuralları
 .metadata                  Flutter proje metadata
 release.sh                 Build → analyze/test → artifact → GitHub release → push
