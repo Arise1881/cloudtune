@@ -79,6 +79,10 @@ abstract class AudioBackend {
   }) async =>
       false;
 
+  /// 403/expired URI sonrası hazır tamponu düşürür; sonraki açılış taze URI
+  /// ile yapılır. Hazırlık desteklemeyen motorlarda no-op.
+  void dropPrepared(String key) {}
+
   Future<void> setVolume(double value);
 
   /// Oda senkronunda küçük konum farklarını yumuşatmak için hız ayarı.
@@ -266,6 +270,16 @@ class JustAudioBackend implements AudioBackend {
     _preparedAt.remove(key);
     _equalizers.remove(player);
     unawaited(player.dispose().catchError((Object _) {}));
+  }
+
+  @override
+  void dropPrepared(String key) {
+    final player = _pool[key];
+    if (player != null) _dropPrepared(key, player);
+    _preparedAt.remove(key);
+    // Devam eden hazırlık bayattır; yeni URI için token sıfırlanır.
+    _tokens.remove(key);
+    _preparing.remove(key);
   }
 
   /// Görünen parçanın ilk saniyesini ayrı bir motorla arka planda tamponlar.
@@ -507,6 +521,9 @@ class JustAudioBackend implements AudioBackend {
 /// Linux ses motoru. `media_kit_libs_linux` paketi libmpv binary'sini
 /// bundle'a koyar; harici mpv kurulumu gerekmez.
 class MediaKitAudioBackend implements AudioBackend {
+  @override
+  void dropPrepared(String key) {}
+
   late final Player _player;
   final StreamController<PlaybackStatus> _status =
       StreamController<PlaybackStatus>.broadcast();

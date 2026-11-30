@@ -117,6 +117,63 @@ class YoutubeService {
   static int invBaseCount({required bool mobileData}) =>
       mobileData ? 2 : _invBases.length;
 
+  /// Piped `/search` yanıtını parça listesine çevirir. Boş/bozuk yanıtta boş
+  /// liste döner; arama zincirinde bir sonraki kaynak denenir.
+  static List<Track> tracksFromPipedSearch(dynamic data) {
+    if (data is! Map || data['items'] is! List) {
+      return const <Track>[];
+    }
+    final tracks = <Track>[];
+    for (final item in data['items'] as List) {
+      if (item is! Map) continue;
+      final url = item['url']?.toString() ?? '';
+      final id = _videoIdFromPipedUrl(url) ??
+          item['videoId']?.toString() ??
+          item['id']?.toString() ??
+          '';
+      final title = item['title']?.toString().trim() ?? '';
+      if (id.isEmpty || title.isEmpty) continue;
+
+      final rawAuthorUrl = item['uploaderUrl']?.toString() ?? '';
+      final channel = RegExp(r'/channel/([A-Za-z0-9_-]+)')
+          .firstMatch(rawAuthorUrl)
+          ?.group(1);
+      final rawDuration = item['duration'];
+      final seconds = rawDuration is num
+          ? rawDuration.toInt()
+          : int.tryParse(rawDuration?.toString() ?? '');
+      final coverUrl = item['thumbnail']?.toString().trim() ?? '';
+      tracks.add(
+        Track(
+          id: id,
+          title: title,
+          artist: item['uploaderName']?.toString().trim().isNotEmpty == true
+              ? item['uploaderName']!.toString().trim()
+              : item['author']?.toString().trim().isNotEmpty == true
+                  ? item['author']!.toString().trim()
+                  : 'Bilinmeyen',
+          duration: seconds != null && seconds > 0
+              ? Duration(seconds: seconds)
+              : null,
+          artistId: channel,
+          coverUrl: coverUrl.isEmpty ? null : coverUrl,
+        ),
+      );
+      if (tracks.length >= _maxSearchResults) break;
+    }
+    return List<Track>.unmodifiable(tracks);
+  }
+
+  static String? _videoIdFromPipedUrl(String url) {
+    if (url.isEmpty) return null;
+    final absolute = url.startsWith('http') ? url : 'https://piped.local$url';
+    final query = Uri.tryParse(absolute)?.queryParameters['v'];
+    if (query != null && query.isNotEmpty) return query;
+    final match = RegExp(r'(?:v=|/vi/|embed/)([A-Za-z0-9_-]{11})')
+        .firstMatch(url);
+    return match?.group(1);
+  }
+
   /// Arama sonuçları görünürken ısıtılacak adres sayısı. Mobil veride
   /// istek sayısını sınırlar, Wi-Fi'de dokunma anında çözüm kalmaz.
   static int prefetchLimit({required bool mobileData}) => mobileData ? 5 : 10;
@@ -291,6 +348,27 @@ class YoutubeService {
     }
   }
 
+  /// Mobil veride Invidious örnekleri çoğu zaman kapalı/captcha verir. Piped
+  /// araması yalnızca birincil YouTube ve Invidious başarısızsa devreye girer.
+  Future<List<Track>> _pipedSearch(String q) async {
+    final path = '/search?q=${Uri.encodeQueryComponent(q)}&filter=videos';
+    final data = await firstSuccess<dynamic>([
+      for (final base in _pipedBases) _pipedGetJson(base, path),
+    ]);
+    return tracksFromPipedSearch(data);
+  }
+
+  Future<dynamic> _pipedGetJson(String base, String path) async {
+    try {
+      final response =
+          await http.get(Uri.parse('$base$path')).timeout(_invTimeout);
+      if (response.statusCode != 200) return null;
+      return jsonDecode(response.body);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Invidious video/search kaydını [Track]'a çevirir. Geçersizse null.
   Track? _trackFromInv(Map m) {
     final id = (m['videoId'] ?? m['id'])?.toString() ?? '';
@@ -404,15 +482,21 @@ class YoutubeService {
       '/api/v1/search?q=${Uri.encodeQueryComponent(q)}&type=video',
     );
     if (data is List) {
-      return data
+      final tracks = data
           .whereType<Map>()
           .map(_trackFromInv)
           .whereType<Track>()
           .where((track) => track.id.isNotEmpty && track.title.isNotEmpty)
           .take(_maxSearchResults)
           .toList();
+      if (tracks.isNotEmpty) return tracks;
     }
-    return const <Track>[];
+
+    // Mobil veride Invidious örnekleri ya kapalı ya da captcha sayfası
+    // döndürüyor. Piped yedeği arama sonucunu kurtarır; ek istek yalnızca
+    // önce iki kaynak da boş kaldığında yapılır.
+    final piped = await _pipedSearch(q);
+    return piped;
   }
 
   /// Arama önbelleğini tamamen temizler (pull-to-refresh için kullanılabilir).

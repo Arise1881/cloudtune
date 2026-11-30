@@ -20,6 +20,49 @@ import 'youtube_service.dart';
 /// üzerinden MediaSession/Android Auto'ya da yayınlanır.
 enum RepeatMode { off, all, one }
 
+/// İlerleme: konum veya tampon büyümesi. PLAYING tek başına yeterli değil;
+/// duraklı akışta `playing` raporlanabilir. Canlı/radyo (süre bilinmiyor/0)
+/// akışlarda konum 0'da kalabildiği için 0→0 ilerleme sayılır; on-demand
+/// parçada 0'da takılma gerçek stall'dır.
+bool playbackHasProgressed({
+  required Duration position,
+  required Duration buffered,
+  required bool playing,
+  required Duration? lastPosition,
+  required Duration? lastBuffered,
+  Duration? duration,
+}) {
+  if (lastPosition == null || lastBuffered == null) return true;
+  if (position > lastPosition) return true;
+  if (buffered > lastBuffered + const Duration(milliseconds: 500)) return true;
+  final knownOnDemand = duration != null && duration > Duration.zero;
+  if (playing && position == Duration.zero && lastPosition == Duration.zero) {
+    return !knownOnDemand;
+  }
+  return false;
+}
+
+/// Aynı parçadaki ikinci duraklama kullanıcıyı daha fazla oyalmaz: hata aynı
+/// parçada gösterilir, otomatik atlama yapılmaz.
+bool shouldRetryStalledPlayback({
+  required String trackId,
+  required String? lastTrackId,
+  required int attempts,
+  required int maxRetries,
+}) {
+  if (lastTrackId != trackId) return true;
+  return attempts < maxRetries;
+}
+
+/// ExoPlayer'ın bayat/imzalanmamış googlevideo URI'sinde döndürdüğü hatalar.
+/// Bu durumda URI önbelleği ve hazır tampon birlikte düşürülmelidir.
+bool isStaleUriError(Object error) {
+  final text = error.toString().toLowerCase();
+  return text.contains('403') ||
+      text.contains('source error') ||
+      text.contains('response code');
+}
+
 /// Merkezi çalar. Bildirim, kilit ekranı, Bluetooth ve Android Auto
 /// `audio_service` üzerinden bu sınıfa bağlanır.
 ///
@@ -89,6 +132,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   bool _recovering = false;
   bool _extending = false;
   bool _shuffleBusy = false;
+  Timer? _stallTimer;
+  String? _stallTrackId;
+  int _stallRetries = 0;
+  String? _streamRecoveryTrackId;
+  int _streamRecoveryAttempts = 0;
+  bool _userPaused = false;
+  Duration? _lastActivePosition;
   String? _error;
   String? _errorDetail;
   int _lastBroadcastSecond = -1;
@@ -146,6 +196,16 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   // Dokunma→ses gecikmesi: motor "ready" sinyalini beklemeden play() çağrılır.
   // Yalnızca geri dönüş/timeout için kısa bir üst sınır tutulur.
   static const Duration _readyTimeout = Duration(milliseconds: 250);
+
+  // 3.0.65 stall watchdog'u: sessiz PLAYING durumunda native play komutunu
+  // yeniden gönderir, ilerleme yoksa parçayı bir kez baştan açar. Mobil veride
+  // ek ağ turu yok; yalnızca yerel motor komutu ve tek retry.
+  static const Duration _stallPoll = Duration(milliseconds: 800);
+  static const Duration _stallForceAfter = Duration(milliseconds: 2500);
+  static const Duration _stallRecoverAfter = Duration(milliseconds: 6000);
+  static const Duration _liveForceAfter = Duration(seconds: 10);
+  static const Duration _liveRecoverAfter = Duration(seconds: 25);
+  static const int _maxStallRetries = 1;
 
   List<Track> get tracks => _queue;
   int get index => _index;
@@ -255,6 +315,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _loading = true;
     _error = null;
     _errorDetail = null;
+    _userPaused = false;
+    _lastActivePosition = null;
+    _resetStallWatch(_queue[index].id);
     _publishMediaItem(_queue[index]);
     _broadcast();
     notifyListeners();
@@ -335,6 +398,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       // kurtarmaya girmek ilk açılışı geciktiriyordu.
       if (!_player.playing) await _ensurePlaying(transition, generation);
       if (_isStale(transition, generation)) return null;
+      // Motor PLAYING bildirip konum ilerletmediğinde (sessiz play) watchdog
+      // devreye girer; ilerleme varsa timer hiçbir şey yapmadan kapanır.
+      _startStallWatch(track.id, transition, generation);
       unawaited(Library.instance.remember(track));
       // İlk tamponun bir kısmı gelir gelmez sonraki parçayı ısıt. 4 sn
       // beklemek radyo geçişinde adresin soğuk kalmasına yol açıyordu;
@@ -385,6 +451,175 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     try {
       await _player.play();
     } catch (_) {}
+  }
+
+  void _stopStallWatch() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
+  }
+
+  void _resetStallWatch(String trackId) {
+    _stopStallWatch();
+    if (_stallTrackId != trackId) {
+      _stallTrackId = trackId;
+      _stallRetries = 0;
+    }
+    if (_streamRecoveryTrackId != trackId) {
+      _streamRecoveryTrackId = trackId;
+      _streamRecoveryAttempts = 0;
+    }
+  }
+
+  /// 3.0.65 watchdog'u. `playing` bildirimi gelsen bile konum/tampon
+  /// ilerlemiyorsa motor takılmıştır. Önce native pause→play (ek ağ yok),
+  /// sonra aynı parça için tek tam retry.
+  void _startStallWatch(String trackId, int transition, int generation) {
+    _resetStallWatch(trackId);
+    var lastPosition = _player.position;
+    var lastBuffered = _player.buffered;
+    var stalledSince = DateTime.now();
+    var liveZeroSince = DateTime.now();
+    var forceSent = false;
+    final trackIsRadio = trackId.startsWith('radio:');
+
+    _stallTimer = Timer.periodic(_stallPoll, (_) {
+      if (_isStale(transition, generation) || current?.id != trackId) {
+        _stopStallWatch();
+        return;
+      }
+      final now = DateTime.now();
+      final status = _player.status;
+      if (_error != null ||
+          _loading ||
+          _opening ||
+          _advancing ||
+          _recovering ||
+          _userPaused ||
+          status == PlaybackStatus.completed ||
+          status == PlaybackStatus.idle) {
+        stalledSince = now;
+        liveZeroSince = now;
+        lastPosition = _player.position;
+        lastBuffered = _player.buffered;
+        forceSent = false;
+        return;
+      }
+
+      final position = _player.position;
+      final buffered = _player.buffered;
+      final duration = _player.duration;
+      final progressed = playbackHasProgressed(
+        position: position,
+        buffered: buffered,
+        playing: _player.playing,
+        lastPosition: lastPosition,
+        lastBuffered: lastBuffered,
+        duration: duration,
+      );
+      final liveLike =
+          trackIsRadio || duration == null || duration == Duration.zero;
+      final liveZeroStuck = _player.playing &&
+          position == Duration.zero &&
+          lastPosition == Duration.zero &&
+          buffered <= lastBuffered + const Duration(milliseconds: 500) &&
+          liveLike;
+      lastPosition = position;
+      lastBuffered = buffered;
+
+      if (progressed || liveZeroStuck) {
+        stalledSince = now;
+        if (liveZeroStuck) {
+          // Canlı akışta konum 0'da kalabilir; yalnızca uzun süre tampon da
+          // büyümezse motoru yeniden tetikle.
+          if (!forceSent && now.difference(liveZeroSince) >= _liveForceAfter) {
+            forceSent = true;
+            unawaited(_forceNativePlay(trackId));
+          }
+          if (now.difference(liveZeroSince) >= _liveRecoverAfter) {
+            _stopStallWatch();
+            unawaited(_handleStalledPlayback(
+              trackId,
+              transition: transition,
+              generation: generation,
+            ));
+          }
+        } else {
+          liveZeroSince = now;
+          forceSent = false;
+        }
+        return;
+      }
+      liveZeroSince = now;
+      final forceDelay = liveLike ? _liveForceAfter : _stallForceAfter;
+      final recoverDelay = liveLike ? _liveRecoverAfter : _stallRecoverAfter;
+      if (!forceSent && now.difference(stalledSince) >= forceDelay) {
+        forceSent = true;
+        unawaited(_forceNativePlay(trackId));
+        return;
+      }
+      if (now.difference(stalledSince) >= recoverDelay) {
+        _stopStallWatch();
+        unawaited(_handleStalledPlayback(
+          trackId,
+          transition: transition,
+          generation: generation,
+        ));
+      }
+    });
+  }
+
+  /// just_audio `playing` true iken play() no-op olabiliyor. Kısa pause
+  /// bayrağı temizler, ikinci play() gerçek native komutu gönderir.
+  Future<void> _forceNativePlay(String trackId) async {
+    if (_userPaused || current?.id != trackId) return;
+    try {
+      await _player.pause().timeout(const Duration(milliseconds: 150));
+    } catch (_) {}
+    if (_userPaused || current?.id != trackId) return;
+    try {
+      await _player.play().timeout(const Duration(milliseconds: 300));
+    } catch (_) {}
+    if (kDebugMode) debugPrint('CT stall: native play forced for $trackId');
+    unawaited(RepairBot.instance.reportEvent('playback_stall_force_play', {
+      'video_id': trackId,
+    }));
+  }
+
+  Future<void> _handleStalledPlayback(
+    String trackId, {
+    required int transition,
+    required int generation,
+  }) async {
+    if (_isStale(transition, generation) || _userPaused) return;
+    final track = current;
+    if (track == null || track.id != trackId) return;
+    _stopStallWatch();
+
+    if (shouldRetryStalledPlayback(
+      trackId: trackId,
+      lastTrackId: _stallTrackId,
+      attempts: _stallRetries,
+      maxRetries: _maxStallRetries,
+    )) {
+      _stallTrackId = trackId;
+      _stallRetries++;
+      final resumeAt = _lastActivePosition ?? _player.position;
+      unawaited(RepairBot.instance.reportEvent('playback_stall_retry', {
+        'video_id': trackId,
+        'attempt': _stallRetries,
+      }));
+      await _playAt(_index, resumeAt: resumeAt, retry: true);
+      return;
+    }
+
+    _loading = false;
+    _error = 'stream';
+    unawaited(RepairBot.instance.reportEvent('playback_stall_failed', {
+      'video_id': trackId,
+      'attempts': _stallRetries,
+    }));
+    _broadcast();
+    notifyListeners();
   }
 
   /// AudioBlocked/stream hatasında: bir kez forceDirect, sonra alternatif
@@ -632,6 +867,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   void _onPosition(Duration position) {
+    if (_player.playing && position > Duration.zero) {
+      _lastActivePosition = position;
+    }
     // Bildirim/media session 1 sn'de bir güncellenince bazı cihazlarda ses
     // yolunda mikro kesintiler oluyordu. Arayüz kendi positionStream'ini
     // kullandığı için 3 sn'lik kova yeterli.
@@ -644,9 +882,20 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   /// Zaten çalıyorsa dokunmaz, duraklatılmışsa devam ettirir. Sesli arama
   /// sonrası ve medya `play` komutu bu yolu kullanır.
   Future<void> resume() async {
-    if (_player.playing) return;
+    if (_error != null && current != null) {
+      await retry();
+      return;
+    }
+    if (_player.playing) {
+      _userPaused = false;
+      return;
+    }
+    _userPaused = false;
     if (_player.volume == 0) await _player.setVolume(1);
     await _player.play();
+    if (_stallTimer == null && !_loading && !_opening && current != null) {
+      _startStallWatch(current!.id, _activeTransition, _generation);
+    }
     _broadcast();
   }
 
@@ -685,6 +934,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         !_opening &&
         !_loading &&
         !_recovering &&
+        !_userPaused &&
         _error == null &&
         current != null &&
         !_player.playing) {
@@ -767,6 +1017,8 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
       // repeat off + radyo kapalı: otomatik geçişte dur.
       if (auto && _queue.isNotEmpty) {
+        _userPaused = true;
+        _stopStallWatch();
         await _player.pause();
         await _player.seek(Duration.zero);
         _broadcast();
@@ -855,22 +1107,54 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   Future<void> _onPlaybackError(Object error) async {
     if (kDebugMode) debugPrint('CT playback error: $error');
-    if (_recovering || _loading || _error != null || current == null) return;
+    final track = current;
+    if (_recovering || track == null) return;
+
+    // İmzalı googlevideo adresi bayatlaşınca ExoPlayer 403 döndürür. Bu
+    // durumda yalnızca URI'yi değil hazır tamponu da düşürmek gerekir; aksi
+    // halde bir sonraki dokunuş aynı ölü adresi kullanır.
+    final uriError = isStaleUriError(error);
+    if (!uriError && (_loading || _error != null)) return;
+
     final now = DateTime.now();
-    if (now.difference(_lastRecovery) < const Duration(seconds: 4)) return;
+    if (now.difference(_lastRecovery) <
+        (uriError
+            ? const Duration(seconds: 1)
+            : const Duration(seconds: 4))) {
+      return;
+    }
+    if (uriError) {
+      if (_streamRecoveryTrackId != track.id) {
+        _streamRecoveryTrackId = track.id;
+        _streamRecoveryAttempts = 0;
+      }
+      // Aynı parçada en fazla iki taze çözüm denemesi; sonsuz döngü yok.
+      if (_streamRecoveryAttempts >= 2) return;
+      _streamRecoveryAttempts++;
+    }
+
     _lastRecovery = now;
     _recovering = true;
-    final track = current!;
     try {
-      // Drop cached URI - 403/expired URL must not be reused on recovery.
-      YoutubeService.instance.dropUri(track.id);
+      YoutubeService.instance.clearCache();
+      _player.dropPrepared(track.id);
+      _preloaded.remove(track.id);
       await _playAt(_index, resumeAt: _player.position, retry: true);
     } finally {
       _recovering = false;
     }
   }
 
-  Future<void> retry({bool userInitiated = true}) => _playAt(_index, retry: true);
+  Future<void> retry({bool userInitiated = true}) {
+    if (userInitiated) {
+      RepairBot.instance.notifyPlaybackUserAction();
+      _stallRetries = 0;
+      _stallTrackId = current?.id;
+      _streamRecoveryAttempts = 0;
+      _streamRecoveryTrackId = current?.id;
+    }
+    return _playAt(_index, retry: true);
+  }
 
   /// [minutes] 0 veya daha küçükse zamanlayıcı iptal edilir.
   Future<void> setSleepTimer(int minutes) async {
@@ -886,6 +1170,8 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
           return;
         }
         cancelSleepTimer();
+        _stopStallWatch();
+        _userPaused = true;
         if (_player.playing) unawaited(_player.pause());
       });
     }
@@ -900,12 +1186,22 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   Future<void> toggle() async {
+    if (_error != null && current != null) {
+      await retry();
+      return;
+    }
     if (_player.playing) {
+      _userPaused = true;
+      _stopStallWatch();
       await _player.pause();
     } else {
+      _userPaused = false;
       // Bir önceki fade-in yarıda kesilmişse ses 0'da kalmış olabilir.
       if (_player.volume == 0) await _player.setVolume(1);
       await _player.play();
+      if (_stallTimer == null && !_loading && !_opening && current != null) {
+        _startStallWatch(current!.id, _activeTransition, _generation);
+      }
     }
     _broadcast();
   }
@@ -1454,6 +1750,8 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   @override
   Future<void> pause() async {
+    _userPaused = true;
+    _stopStallWatch();
     await _player.pause();
     _broadcast();
   }
