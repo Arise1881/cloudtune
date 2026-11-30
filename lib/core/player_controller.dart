@@ -89,7 +89,10 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       _onPosition(position);
       // Kaynak geçişinde eski motorun konumu yayılmaz; arayüz ve medya
       // oturumu yeni parçayı 0. saniyede gösterir.
-      if (!_forcePositionZero) _positionCtrl.add(position);
+      if (!_forcePositionZero) {
+        debugPrint('CTPOS add position=$position forceZero=$_forcePositionZero');
+        _positionCtrl.add(position);
+      }
     });
     _player.durationStream.listen((_) => _broadcast());
     // Beğeni mini player, parça listesi veya bildirimden değişebilir. Bildirim
@@ -465,6 +468,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     );
     } finally {
       if (startsFromZero) {
+        debugPrint('CTPOS finally forceZero=false playerPos=${_player.position}');
         _forcePositionZero = false;
         _positionCtrl.add(_player.position);
       }
