@@ -138,5 +138,7 @@ void main() {
     expect(PlayerController.visiblePrepareLimit(mobileData: true), 3);
     expect(PlayerController.preloadLookahead(mobileData: false), 2);
     expect(PlayerController.preloadLookahead(mobileData: true), 1);
+    expect(PlayerController.preloadWorkers(mobileData: false), 2);
+    expect(PlayerController.preloadWorkers(mobileData: true), 1);
   });
 }

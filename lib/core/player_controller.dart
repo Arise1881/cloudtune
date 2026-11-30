@@ -165,7 +165,16 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   // Arka planda 3 parçanın adresini çözmek aktif ses akışının bant genişliğini
   // yiyor ve takılmaya yol açıyordu. Bir parça, iki adım ileri yeterli.
   static const int _lookahead = 2;
-  static const int _maxPreloads = 1;
+  // Wi-Fi'de sonraki, aktif ve önceki parça aynı anda hazırlanır; mobil veride
+  // tek hazırlık yapılır. Böylece next/prev ağ turuna bağlı kalmaz.
+  static const int _maxPreloads = 2;
+
+  /// Kurtarma denemeleri kullanıcıyı hata ekranında bekletmemesi için sınırlı.
+  /// İlk çözüm tüm yolları yarıştırır; tekrar denemeleri uzun sürmez.
+  static const Duration _recoveryResolveTimeout = Duration(seconds: 7);
+
+  static int preloadWorkers({required bool mobileData}) =>
+      mobileData ? 1 : _maxPreloads;
 
   /// Wi-Fi/mobil profilinde arka planda tamponlanacak görünür kart sayısı.
   static int visiblePrepareLimit({required bool mobileData}) =>
@@ -448,7 +457,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       // Sıradaki parçanın tamponu çalış başlar başlamaz ısınır; next() hiçbir
       // ağ turu/ExoPlayer açılışı beklemeden hazır motoru devralır.
       Timer(const Duration(milliseconds: 150), () {
-        if (!_isStale(transition, generation)) unawaited(_preloadUpcoming());
+        if (_isStale(transition, generation)) return;
+        unawaited(_preloadUpcoming());
+        // Kuyruk sonunda next() dokunması radyo ağ isteğine takılmasın;
+        // son üç parçadayken öneriler arka planda genişletilir.
+        if (_radioUsable && _index + 1 >= _queue.length - 2) {
+          unawaited(_extendRadio());
+        }
       });
       return null;
     } catch (error) {
@@ -662,6 +677,45 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Çözülemeyen parçayı kuyrukta atlar. Başarılıysa yeni parçanın akışı
+  /// başlatılmış olur; çağıran hemen dönmelidir.
+  Future<bool> _skipUnplayable({
+    required Track track,
+    required bool blocked,
+    required Object? resolveError,
+    required int transition,
+    required int generation,
+  }) async {
+    if (_isStale(transition, generation)) return false;
+    var offline = false;
+    try {
+      final connections = await Connectivity().checkConnectivity();
+      offline = connections.every((r) => r == ConnectivityResult.none);
+    } catch (_) {}
+    if (offline) return false;
+
+    final skipTo = recoverySkipIndex(
+      currentIndex: _index,
+      ids: _queue.map((t) => t.id).toList(growable: false),
+      failedIds: _unplayableIds,
+    );
+    if (skipTo == null) return false;
+    _unplayableIds.add(track.id);
+    unawaited(RepairBot.instance.reportEvent('playback_unavailable_skip', {
+      'video_id': track.id,
+      'next_video_id': _queue[skipTo].id,
+      'blocked': blocked,
+      'error': resolveError?.toString(),
+    }));
+    _loading = true;
+    _error = null;
+    _errorDetail = null;
+    _broadcast();
+    notifyListeners();
+    await _playAt(skipTo, retry: true);
+    return true;
+  }
+
   /// AudioBlocked/stream hatasında: bir kez forceDirect, sonra alternatif
   /// kaynak, sonra kullanıcıya anlaşılır hata.
   Future<void> _failOrRecover({
@@ -673,6 +727,18 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     required int generation,
     Object? resolveError,
   }) async {
+    // Tüm istemciler "unplayable/login required" döndüyse tekrar çözüm denemesi
+    // aynı sonucu verir; kuyrukta başka parça varsa hemen ona geç.
+    if (blocked &&
+        await _skipUnplayable(
+          track: track,
+          blocked: blocked,
+          resolveError: resolveError,
+          transition: transition,
+          generation: generation,
+        )) {
+      return;
+    }
     if (retry) {
       _loading = true;
       _error = null;
@@ -682,7 +748,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       try {
         direct = await YoutubeService.instance
             .forceDirect(track.id)
-            .timeout(_resolveTimeout);
+            .timeout(_recoveryResolveTimeout);
       } catch (_) {}
       if (_isStale(transition, generation)) return;
       if (direct != null) {
@@ -703,7 +769,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       try {
         alternative = await YoutubeService.instance
             .audioUri(track.id, priority: true)
-            .timeout(_resolveTimeout);
+            .timeout(_recoveryResolveTimeout);
       } catch (_) {}
       if (_isStale(transition, generation)) return;
       if (alternative != null) {
@@ -730,7 +796,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       } catch (_) {}
       Uri? retryUri;
       try {
-        retryUri = await _resolveTrack(track);
+        retryUri = await _resolveTrack(track).timeout(_recoveryResolveTimeout);
       } catch (_) {}
       if (!_isStale(transition, generation) && retryUri != null) {
         final failure = await _tryOpen(
@@ -752,32 +818,16 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       }
     } catch (_) {}
 
-    // Bazı YouTube videoları bölge/yaş/kaynak kısıtı nedeniyle hiçbir istemci
-    // ile çözülemez. Kuyrukta başka parça varsa kullanıcıyı hata ekranında
-    // bırakmayıp bir sonraki çalınabilir parçaya geç. Aynı parçayı tekrar
-    // denemek yalnızca tek parçalı kuyrukta / bağlantı yoksa kalır.
-    if (code != 'offline' && !_isStale(transition, generation)) {
-      final skipTo = recoverySkipIndex(
-        currentIndex: _index,
-        ids: _queue.map((t) => t.id).toList(growable: false),
-        failedIds: _unplayableIds,
-      );
-      if (skipTo != null) {
-        _unplayableIds.add(track.id);
-        unawaited(RepairBot.instance.reportEvent('playback_unavailable_skip', {
-          'video_id': track.id,
-          'next_video_id': _queue[skipTo].id,
-          'blocked': blocked,
-          'error': resolveError?.toString(),
-        }));
-        _loading = true;
-        _error = null;
-        _errorDetail = null;
-        _broadcast();
-        notifyListeners();
-        await _playAt(skipTo, retry: true);
-        return;
-      }
+    // Tüm kurtarma yolları tükendiyse kısıtlı parçada kalmayıp sonraki
+    // çalınabilir parçaya geç.
+    if (await _skipUnplayable(
+      track: track,
+      blocked: blocked,
+      resolveError: resolveError,
+      transition: transition,
+      generation: generation,
+    )) {
+      return;
     }
 
     _loading = false;
@@ -1073,7 +1123,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       // ağ işini dokunmaya bağlamaz; kısa bir süre bekleyip devam eder.
       if (canExtendRadio) {
         await _extendRadio().timeout(
-          const Duration(milliseconds: 600),
+          const Duration(seconds: 3),
           onTimeout: () {},
         );
         if (auto && _generation != generation) return;
@@ -1434,14 +1484,14 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       seekAbsorbed: seekAbsorbed,
     );
 
-    // İleri yönde kuyruk sonu aşıldıysa radyoyu en fazla 600 ms bekleyip
-    // genişletir; yavaş ağda mevcut son parçaya geçilir.
+    // İleri yönde kuyruk sonu aşıldıysa öneri isteğini kısa süre bekler.
+    // Genişleme yetişmezse aynı parçayı sıfırlamak yerine çalmaya devam et.
     final effective = seekAbsorbed ? steps + 1 : steps;
     if (base + effective >= _queue.length &&
         _repeatMode != RepeatMode.all &&
         _radioUsable) {
       await _extendRadio().timeout(
-        const Duration(milliseconds: 600),
+        const Duration(seconds: 3),
         onTimeout: () {},
       );
       target = _advanceTargetIndex(
@@ -1452,6 +1502,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     }
 
     if (target < 0) return;
+    if (target == _index && _player.playing) {
+      // Radyo genişlemediyse kullanıcıyı aynı parçanın başında tutma.
+      _loading = false;
+      _broadcast();
+      notifyListeners();
+      return;
+    }
     if (target != _index) {
       _invalidateInFlightPlayback();
       _index = target;
@@ -1638,12 +1695,14 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       if (_index < _queue.length) _queue[_index],
       if (_index > 0) _queue[_index - 1],
     ];
+    final workerLimit = preloadWorkers(
+      mobileData: YoutubeService.instance.mobileData,
+    );
     for (final upcoming in targets) {
-      if (_activePreloads >= _maxPreloads) break;
+      if (_activePreloads >= workerLimit) break;
       final id = upcoming.id;
       if (id.isEmpty) continue;
       if (_preloaded.contains(id)) continue;
-      if ((upcoming.sourceUrl ?? '').isNotEmpty) continue;
       if (DownloadService.instance.savedPathOf(id) != null) continue;
       _activePreloads++;
       try {
