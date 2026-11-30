@@ -1142,6 +1142,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       await _playAt(_index, resumeAt: _player.position, retry: true);
     } finally {
       _recovering = false;
+      _broadcast();
     }
   }
 
@@ -1644,6 +1645,11 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   AudioProcessingState _mapState() {
     if (_error != null) return AudioProcessingState.error;
+    // Bayat URI kurtarmasında motor eski kaynağı PLAYING raporlayabilir;
+    // taze çözüm tamamlanana kadar medya oturumunu buffering göster.
+    if (_loading || _opening || _recovering) {
+      return AudioProcessingState.buffering;
+    }
     return switch (_player.status) {
       PlaybackStatus.idle => AudioProcessingState.idle,
       PlaybackStatus.loading => AudioProcessingState.loading,
@@ -1715,7 +1721,11 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
     playbackState.add(playbackState.value.copyWith(
       processingState: _mapState(),
-      playing: _player.playing,
+      playing: _player.playing &&
+          !_loading &&
+          !_opening &&
+          !_recovering &&
+          _error == null,
       updatePosition: _player.position,
       bufferedPosition: _player.buffered,
       speed: _player.speed,
