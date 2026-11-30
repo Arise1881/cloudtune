@@ -121,6 +121,15 @@ class YoutubeService {
   /// istek sayısını sınırlar, Wi-Fi'de dokunma anında çözüm kalmaz.
   static int prefetchLimit({required bool mobileData}) => mobileData ? 5 : 10;
 
+  /// Arka planda düşük öncelikli çözüm sürerken kullanıcı dokunuşu bekleyen
+  /// future'a bağlanmamalı; ayrı bir öncelikli çözüm semaphore'u atlar.
+  static bool shouldBypassRunningResolve({
+    required bool priority,
+    required bool hasRunning,
+    required bool runningIsPriority,
+  }) =>
+      priority && hasRunning && !runningIsPriority;
+
   Duration get searchTtl => searchTtlFor(mobileData: _mobileData);
 
   List<String> get _activeInvBases => _invBases
@@ -155,10 +164,12 @@ class YoutubeService {
   final Map<String, DateTime> _cachedAt = {};
   final Map<String, DateTime> _uriCheckedAt = {};
 
-  /// Aynı parça için prefetch ve oynatma tek URI çözümünü paylaşır. Böylece
-  /// dokunma anında prefetch sürüyorsa ikinci ağ isteği açılmaz; oynatma
-  /// doğrudan bekleyen future'a bağlanır.
+  /// Aynı parça için prefetch ve oynatma mümkün olduğunda tek çözümü paylaşır.
+  /// Arka planda düşük öncelikli çözüm sürerken kullanıcı dokunursa ikinci,
+  /// öncelikli çözüm başlatılır; bekleyen arka plan future'ı semaphore
+  /// kuyruğunda olduğu için ona bağlanmak dokunmayı geciktiriyordu.
   final Map<String, Future<Uri>> _resolving = {};
+  final Map<String, bool> _resolvingPriority = {};
   final Map<String, String> _playability = {};
   final Map<String, Set<String>> _playabilityStatuses = {};
   final Map<String, String> _resolveDebug = {};
@@ -1219,6 +1230,7 @@ class YoutubeService {
     _cachedAt.clear();
     _uriCheckedAt.clear();
     _resolving.clear();
+    _resolvingPriority.clear();
     _playability.clear();
     _playabilityStatuses.clear();
     _resolveDebug.clear();
@@ -1233,16 +1245,28 @@ class YoutubeService {
     } catch (_) {}
   }
 
-  /// Aynı parçanın çözümünü paylaşır: arka plandaki prefetch ile kullanıcı
-  /// dokunması aynı future'ı bekler. İkinci YouTube isteği açılmaz.
+  /// Arka plandaki prefetch ile kullanıcı dokunması aynı çözümü paylaşır.
+  /// Arka plan çözümü semaphore kuyruğundaysa kullanıcı dokunuşu ona bağlanmaz;
+  /// ayrı, öncelikli bir çözüm başlatılır.
   Future<Uri> uriFor(String id, {bool priority = false}) {
     final running = _resolving[id];
-    if (running != null) return running;
+    if (running != null &&
+        !shouldBypassRunningResolve(
+          priority: priority,
+          hasRunning: true,
+          runningIsPriority: _resolvingPriority[id] ?? false,
+        )) {
+      return running;
+    }
     late final Future<Uri> future;
     future = audioUri(id, priority: priority).whenComplete(() {
-      if (identical(_resolving[id], future)) _resolving.remove(id);
+      if (identical(_resolving[id], future)) {
+        _resolving.remove(id);
+        _resolvingPriority.remove(id);
+      }
     });
     _resolving[id] = future;
+    _resolvingPriority[id] = priority;
     return future;
   }
 

@@ -97,6 +97,41 @@ void main() {
     expect(YoutubeService.prefetchLimit(mobileData: true), 5);
   });
 
+  test('kullanıcı dokunuşu arka plandaki düşük öncelikli çözümü beklemez', () {
+    expect(
+      YoutubeService.shouldBypassRunningResolve(
+        priority: true,
+        hasRunning: true,
+        runningIsPriority: false,
+      ),
+      isTrue,
+    );
+    expect(
+      YoutubeService.shouldBypassRunningResolve(
+        priority: true,
+        hasRunning: true,
+        runningIsPriority: true,
+      ),
+      isFalse,
+    );
+    expect(
+      YoutubeService.shouldBypassRunningResolve(
+        priority: false,
+        hasRunning: true,
+        runningIsPriority: false,
+      ),
+      isFalse,
+    );
+    expect(
+      YoutubeService.shouldBypassRunningResolve(
+        priority: true,
+        hasRunning: false,
+        runningIsPriority: false,
+      ),
+      isFalse,
+    );
+  });
+
   test('oynatma havuzu Wi-Fi ve mobil veride aynı hız, farklı trafik sınırı',
       () {
     expect(PlayerController.visiblePrepareLimit(mobileData: false), 5);
