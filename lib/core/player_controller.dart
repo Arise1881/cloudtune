@@ -1414,7 +1414,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     }
 
     _advanceSteps += delta;
-    _applyAdvancePreview();
+    await _applyAdvancePreview();
 
     _advanceCommitTimer?.cancel();
     _advanceCommitTimer = Timer(_advanceIntentDebounce, () {
@@ -1440,7 +1440,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   /// Dokunma anında hedef parçanın meta verisini/aktif satırını gösterir.
   /// Ses açılışı 80 ms sonra, yalnızca son hedef için yapılır.
-  void _applyAdvancePreview() {
+  Future<void> _applyAdvancePreview() async {
     final base = _advanceBaseIndex ?? _index;
     final target = _advanceTargetIndex(
       base,
@@ -1451,6 +1451,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _advanceSeekOnly = effective == 0 && _advanceSteps < 0;
 
     if (target < 0 || target == _index) return;
+    // Yeni başlık/görsel anında gösterilirken eski motorun sesi birkaç saniye
+    // daha çalmaya devam edebiliyordu. Metadata'yı yayınlamadan önce aktif
+    // motoru durdur; yeni parça açılana kadar kısa sessizlik tercih edilir.
+    final generation = _generation;
+    await _player.stopActive();
+    // Stop beklerken yeni bir dokunuş geldiyse eski önizlemeyi uygulama.
+    if (generation != _generation) return;
     _invalidateInFlightPlayback();
     _index = target;
     _publishMediaItem(_queue[target]);

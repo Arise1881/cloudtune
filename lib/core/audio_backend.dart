@@ -89,6 +89,12 @@ abstract class AudioBackend {
   Future<void> setSpeed(double value);
   Future<void> play();
   Future<void> pause();
+
+  /// Metadata önizlemesinden önce aktif motorun sesini keser. `pause()` bazı
+  /// cihazlarda native kuyrukta geciktiği için eski parça yeni başlık altında
+  /// birkaç saniye çalmaya devam edebiliyor.
+  Future<void> stopActive();
+
   Future<void> seek(Duration position);
   Future<void> applyEqualizer(bool enabled, String preset);
 
@@ -487,6 +493,13 @@ class JustAudioBackend implements AudioBackend {
   Future<void> pause() => _active.pause();
 
   @override
+  Future<void> stopActive() async {
+    try {
+      await _active.stop().timeout(const Duration(milliseconds: 200));
+    } catch (_) {}
+  }
+
+  @override
   Future<void> seek(Duration position) => _active.seek(position);
 
   @override
@@ -666,6 +679,13 @@ class MediaKitAudioBackend implements AudioBackend {
 
   @override
   Future<void> pause() => _player.pause();
+
+  @override
+  Future<void> stopActive() async {
+    try {
+      await _player.stop();
+    } catch (_) {}
+  }
 
   @override
   Future<void> seek(Duration position) => _player.seek(position);
