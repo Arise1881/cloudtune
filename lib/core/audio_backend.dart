@@ -282,7 +282,7 @@ class JustAudioBackend implements AudioBackend {
   /// başına native oturumu bırakmayı geciktirebildiği için önce `stop()`.
   Future<void> _disposeSilently(AudioPlayer player) async {
     try {
-      await player.stop().timeout(const Duration(milliseconds: 150));
+      await player.stop().timeout(const Duration(milliseconds: 500));
     } catch (_) {}
     try {
       await player.dispose();
@@ -495,7 +495,7 @@ class JustAudioBackend implements AudioBackend {
   @override
   Future<void> stopActive() async {
     try {
-      await _active.stop().timeout(const Duration(milliseconds: 200));
+      await _active.stop().timeout(const Duration(milliseconds: 500));
     } catch (_) {}
   }
 

@@ -42,8 +42,8 @@ bool playbackHasProgressed({
   return false;
 }
 
-/// Aynı parçadaki ikinci duraklama kullanıcıyı daha fazla oyalmaz: hata aynı
-/// parçada gösterilir, otomatik atlama yapılmaz.
+/// Aynı parçada ilerleme yoksa kullanıcıyı hata ekranında bırakmayız: kısa
+/// native play denemesi ardından kuyrukta sonraki çalınabilir parçaya geçilir.
 bool shouldRetryStalledPlayback({
   required String trackId,
   required String? lastTrackId,
@@ -236,11 +236,11 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   // yeniden gönderir, ilerleme yoksa parçayı bir kez baştan açar. Mobil veride
   // ek ağ turu yok; yalnızca yerel motor komutu ve tek retry.
   static const Duration _stallPoll = Duration(milliseconds: 800);
-  static const Duration _stallForceAfter = Duration(milliseconds: 2500);
-  static const Duration _stallRecoverAfter = Duration(milliseconds: 6000);
+  static const Duration _stallForceAfter = Duration(milliseconds: 1500);
+  static const Duration _stallRecoverAfter = Duration(milliseconds: 4000);
   static const Duration _liveForceAfter = Duration(seconds: 10);
   static const Duration _liveRecoverAfter = Duration(seconds: 25);
-  static const int _maxStallRetries = 1;
+  static const int _maxStallRetries = 0;
 
   List<Track> get tracks => _queue;
   int get index => _index;
@@ -667,6 +667,17 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       return;
     }
 
+    // Bayat/boş tamponlu kaynakta bekleme: kuyrukta başka parça varsa ona
+    // geç. Aksi halde kullanıcıyı hata ekranında kilitli bırakmayız.
+    final skipped = await _skipUnplayable(
+      track: track,
+      blocked: false,
+      resolveError: 'stall playback',
+      transition: transition,
+      generation: generation,
+    );
+    if (skipped) return;
+
     _loading = false;
     _error = 'stream';
     unawaited(RepairBot.instance.reportEvent('playback_stall_failed', {
@@ -902,6 +913,10 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     String? poolKey,
   }) async {
     final headers = _headersFor(uri);
+    // Havuzdan devralma/yeniden açma öncesi eski motoru kesin sustur. Preview
+    // anında da stop gönderiliyor; buradaki ikinci stop native kuyrukta
+    // geciken AudioTrack'in yeni sesle üst üste binmesini engeller.
+    await _player.stopActive();
     // Görünen kartlar arka planda tamponlandıysa dokunmada yalnızca play()
     // kalır; yeni akışın ilk paketini beklemek 2-3 saniye sürüyordu.
     final prepared = await _player.openAndPlayIfPrepared(
