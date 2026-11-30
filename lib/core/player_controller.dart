@@ -236,11 +236,11 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   // yeniden gönderir, ilerleme yoksa parçayı bir kez baştan açar. Mobil veride
   // ek ağ turu yok; yalnızca yerel motor komutu ve tek retry.
   static const Duration _stallPoll = Duration(milliseconds: 800);
-  static const Duration _stallForceAfter = Duration(milliseconds: 1500);
-  static const Duration _stallRecoverAfter = Duration(milliseconds: 4000);
+  static const Duration _stallForceAfter = Duration(milliseconds: 2000);
+  static const Duration _stallRecoverAfter = Duration(milliseconds: 6000);
   static const Duration _liveForceAfter = Duration(seconds: 10);
   static const Duration _liveRecoverAfter = Duration(seconds: 25);
-  static const int _maxStallRetries = 0;
+  static const int _maxStallRetries = 1;
 
   List<Track> get tracks => _queue;
   int get index => _index;
