@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'artwork_cache.dart';
 import 'audio_backend.dart';
 import 'download_service.dart';
 import 'library.dart';
@@ -85,15 +84,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _player = createAudioBackend();
     _player.statusStream.listen(_onPlayerState);
     _player.errorStream.listen((error) => unawaited(_onPlaybackError(error)));
-    _player.positionStream.listen((position) {
-      _onPosition(position);
-      // Kaynak geçişinde eski motorun konumu yayılmaz; arayüz ve medya
-      // oturumu yeni parçayı 0. saniyede gösterir.
-      if (!_forcePositionZero) {
-        debugPrint('CTPOS add position=$position forceZero=$_forcePositionZero');
-        _positionCtrl.add(position);
-      }
-    });
+    _player.positionStream.listen(_onPosition);
     _player.durationStream.listen((_) => _broadcast());
     // Beğeni mini player, parça listesi veya bildirimden değişebilir. Bildirim
     // ikonu her zaman gerçek Library durumunu yansıtmalı.
@@ -110,12 +101,6 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   late final AudioBackend _player;
-
-  /// Eski motorun konumunu yeni parçaya taşımayan UI akışı.
-  final StreamController<Duration> _positionCtrl =
-      StreamController<Duration>.broadcast();
-  /// Medya oturumu için indirilmiş kapak URI'leri (parça ID -> yerel dosya).
-  final Map<String, Uri> _localArtwork = <String, Uri>{};
 
   List<Track> _queue = const <Track>[];
   List<Track> _originalQueue = const <Track>[];
@@ -144,16 +129,6 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   int? _advanceBaseIndex;
   bool _advanceSeekAbsorbed = false;
   bool _advanceSeekOnly = false;
-  // Önizleme eski motoru zaten susturduysa kaynak açılışında ikinci stop
-  // yeni AudioTrack'in açılmasını geciktiriyordu.
-  bool _advancePreviewSilenced = false;
-  bool _advancePreviewWasPlaying = false;
-  // Önizleme anında bildirim/kapsülü "buffering" gösterir; await stoppediği
-  // için tuş tepkisi gecikmez ve kullanıcı kendini kilitli sanmaz.
-  bool _advancePreviewing = false;
-  // Kaynak değişip yeni motor ilk konumunu üretinceye kadar eski saniyeyi
-  // gizler. next/prev, otomatik geçiş ve doğrudan seçim aynı yolu kullanır.
-  bool _forcePositionZero = false;
   bool _recovering = false;
   bool _extending = false;
   bool _shuffleBusy = false;
@@ -316,15 +291,12 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       );
 
   Stream<bool> get playingStream => _player.playingStream;
-  Stream<Duration> get positionStream => _positionCtrl.stream;
+  Stream<Duration> get positionStream => _player.positionStream;
   Stream<Duration?> get durationStream => _player.durationStream;
 
   bool get playing => _player.playing;
-  /// Önizleme sırasında yeni parça henüz açılmamış olsa bile 0 döner; eski
-  /// parçanın saniyesi bildirimde/kapsülde görünmez.
-  Duration get position => _forcePositionZero ? Duration.zero : _player.position;
-  Duration get buffered =>
-      _forcePositionZero ? Duration.zero : _player.buffered;
+  Duration get position => _player.position;
+  Duration get buffered => _player.buffered;
 
   int _nextTransition() => ++_transitionId;
 
@@ -377,24 +349,11 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     Duration? resumeAt,
     bool retry = true,
     bool forceFresh = false,
-    bool alreadySilenced = false,
-    bool fromAdvance = false,
   }) async {
     if (index < 0 || index >= _queue.length) return;
-    // Sıfırdan başlayan her kaynak açılışında eski motorun saniyesini gizle.
-    // Kurtarma/oda senkronu gibi resumeAt dolu çağrılarda konum korunur.
-    final startsFromZero = resumeAt == null || resumeAt.inMilliseconds == 0;
-    if (startsFromZero) {
-      _forcePositionZero = true;
-      _lastActivePosition = null;
-      _lastBroadcastSecond = -1;
-      _positionCtrl.add(Duration.zero);
-    }
-    try {
     // Başka bir parça doğrudan seçildiyse bekleyen next/prev grubu artık
-    // geçerli değil; eski hedefi çalmaya kalkmasın. Geçiş commit'i önizleme
-    // konumunu yeni kaynak açılana kadar korumalı.
-    _cancelAdvanceIntentBatch(preservePreview: fromAdvance);
+    // geçerli değil; eski hedefi çalmaya kalkmasın.
+    _cancelAdvanceIntentBatch();
 
     final transition = _nextTransition();
     _activeTransition = transition;
@@ -410,11 +369,11 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _userPaused = false;
     _lastActivePosition = null;
     _resetStallWatch(_queue[index].id);
-    final track = _queue[index];
-    _publishMediaItem(track);
+    _publishMediaItem(_queue[index]);
     _broadcast();
     notifyListeners();
-    unawaited(_preloadArtwork(track));
+
+    final track = _queue[index];
     Object? resolveError;
     Uri? uri;
     try {
@@ -439,7 +398,6 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         resumeAt: resumeAt,
         transition: transition,
         generation: generation,
-        alreadySilenced: alreadySilenced,
       );
       if (failure == null || _isStale(transition, generation)) return;
       resolveError = failure;
@@ -466,13 +424,6 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       generation: generation,
       resolveError: resolveError,
     );
-    } finally {
-      if (startsFromZero) {
-        debugPrint('CTPOS finally forceZero=false playerPos=${_player.position}');
-        _forcePositionZero = false;
-        _positionCtrl.add(_player.position);
-      }
-    }
   }
 
   /// Kaynağı açar, hazır olana kadar bekler ve `play()`'i tam bir kez garanti
@@ -483,7 +434,6 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     required Duration? resumeAt,
     required int transition,
     required int generation,
-    bool alreadySilenced = false,
   }) async {
     _opening = true;
     try {
@@ -491,8 +441,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       // anahtarını kullanmaz, normal açılışta seek yapılır.
       final poolKey =
           (resumeAt == null || resumeAt.inMilliseconds == 0) ? track.id : null;
-      await _setSource(uri, resumeAt,
-          poolKey: poolKey, alreadySilenced: alreadySilenced);
+      await _setSource(uri, resumeAt, poolKey: poolKey);
       if (_isStale(transition, generation)) return null;
 
       _loading = false;
@@ -973,13 +922,12 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     Uri uri,
     Duration? resumeAt, {
     String? poolKey,
-    bool alreadySilenced = false,
   }) async {
     final headers = _headersFor(uri);
-    // Normal dokunuşta havuzdan devralma öncesi eski motoru susturur. Next/prev
-    // önizlemesi bunu zaten yaptıysa ikinci stop yeni kaynağın açılışını
-    // geciktirir/susturur; o yüzden tekrar gönderilmez.
-    if (!alreadySilenced) await _player.stopActive();
+    // Havuzdan devralma/yeniden açma öncesi eski motoru kesin sustur. Preview
+    // anında da stop gönderiliyor; buradaki ikinci stop native kuyrukta
+    // geciken AudioTrack'in yeni sesle üst üste binmesini engeller.
+    await _player.stopActive();
     // Görünen kartlar arka planda tamponlandıysa dokunmada yalnızca play()
     // kalır; yeni akışın ilk paketini beklemek 2-3 saniye sürüyordu.
     final prepared = await _player.openAndPlayIfPrepared(
@@ -1063,9 +1011,6 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   void _onPosition(Duration position) {
-    // Eski motorun konumu yeni parçaya taşınmasın: kaynak değişene kadar
-    // ne "son konum" olarak saklanır ne de medya oturumuna yayılır.
-    if (_forcePositionZero) return;
     if (_player.playing && position > Duration.zero) {
       _lastActivePosition = position;
     }
@@ -1421,22 +1366,19 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   /// Şarkıyı başa sarma davranışı kaldırıldı; kullanıcı isteği bu yönde.
   Future<void> previous() => _queueAdvance(-1, absorbSeek: false);
 
-  /// Art arda gelen dokunuşları 80 ms içinde tek hedefte birleştirir.
+  /// Art arda gelen dokunuşları 50 ms içinde tek hedefte birleştirir.
   /// Önceki kod her ara parçanın URI çözümünü ve ExoPlayer açılışını bekliyor,
   /// 5 next sonrası ilk parçada takılıp kalıyordu. Dokunuş sayısı korunur;
   /// yalnızca ara parçaların ağ işi atlanır.
   static const Duration _advanceIntentDebounce = Duration(milliseconds: 50);
 
-  void _cancelAdvanceIntentBatch({bool preservePreview = false}) {
+  void _cancelAdvanceIntentBatch() {
     _advanceCommitTimer?.cancel();
     _advanceCommitTimer = null;
     _advanceSteps = 0;
     _advanceBaseIndex = null;
     _advanceSeekAbsorbed = false;
     _advanceSeekOnly = false;
-    _advancePreviewSilenced = false;
-    _advancePreviewWasPlaying = false;
-    if (!preservePreview) _advancePreviewing = false;
   }
 
   void _invalidateInFlightPlayback() {
@@ -1513,28 +1455,23 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       );
 
   Future<void> _queueAdvance(int delta, {bool absorbSeek = true}) async {
-    debugPrint('CTNOTIF advance delta=$delta pos=${_player.position} idx=$_index');
     if (delta == 0 || _queue.isEmpty) return;
 
-    // Tüm durum güncellemesi await öncesinde, tek senkron adımda yapılır.
-    // Peş peşe dokunuşlar aynı grubun basamaklarını biriktirir; stopActive()
-    // beklenmediği için tuşlar kilitli hissettirmez.
-    final startingBatch = _advanceCommitTimer == null;
-    if (startingBatch) {
+    if (_advanceCommitTimer == null) {
       _advanceBaseIndex = _index;
       _advanceSteps = 0;
+      _advanceSeekAbsorbed = false;
       _advanceSeekOnly = false;
-      _advancePreviewSilenced = false;
-      _advancePreviewWasPlaying = _player.playing;
+      // İlk geri dokunuşu 4 sn geçmiş parçada "başa dön" olarak yutar.
       _advanceSeekAbsorbed = shouldAbsorbSeek(
-        absorbSeek: absorbSeek,
+        absorbSeek: true,
         delta: delta,
         position: _player.position,
       );
     }
 
     _advanceSteps += delta;
-    _applyAdvancePreview();
+    await _applyAdvancePreview();
 
     _advanceCommitTimer?.cancel();
     _advanceCommitTimer = Timer(_advanceIntentDebounce, () {
@@ -1543,31 +1480,24 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       final steps = _advanceSteps;
       final seekAbsorbed = _advanceSeekAbsorbed;
       final seekOnly = _advanceSeekOnly;
-      final alreadySilenced = _advancePreviewSilenced;
-      final wasPlaying = _advancePreviewWasPlaying;
       _advanceSteps = 0;
       _advanceBaseIndex = null;
       _advanceSeekAbsorbed = false;
       _advanceSeekOnly = false;
-      _advancePreviewSilenced = false;
-      _advancePreviewWasPlaying = false;
       if (steps != 0) {
         unawaited(_commitAdvance(
           base: base,
           steps: steps,
           seekAbsorbed: seekAbsorbed,
           seekOnly: seekOnly,
-          alreadySilenced: alreadySilenced,
-          wasPlaying: wasPlaying,
         ));
       }
     });
   }
 
   /// Dokunma anında hedef parçanın meta verisini/aktif satırını gösterir.
-  /// Eski motoru durdurmak için await yapılmaz; önce "buffering" durumu
-  /// yayınlanır, böylece bildirim/kapsül ve oynatıcı aynı anda güncellenir.
-  void _applyAdvancePreview() {
+  /// Ses açılışı 80 ms sonra, yalnızca son hedef için yapılır.
+  Future<void> _applyAdvancePreview() async {
     final base = _advanceBaseIndex ?? _index;
     final target = _advanceTargetIndex(
       base,
@@ -1578,23 +1508,18 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _advanceSeekOnly = effective == 0 && _advanceSteps < 0;
 
     if (target < 0 || target == _index) return;
-    _advancePreviewing = true;
-    _forcePositionZero = true;
-    _advancePreviewSilenced = true;
-    _lastActivePosition = null;
-    _lastBroadcastSecond = -1;
+    // Yeni başlık/görsel anında gösterilirken eski motorun sesi birkaç saniye
+    // daha çalmaya devam edebiliyordu. Metadata'yı yayınlamadan önce aktif
+    // motoru durdur; yeni parça açılana kadar kısa sessizlik tercih edilir.
+    final generation = _generation;
+    await _player.stopActive();
+    // Stop beklerken yeni bir dokunuş geldiyse eski önizlemeyi uygulama.
+    if (generation != _generation) return;
     _invalidateInFlightPlayback();
-    // Komut anında iletilir; kaynak açılışında ikinci stop gönderilmez.
-    unawaited(_player.stopActive());
     _index = target;
-    final track = _queue[target];
-    _publishMediaItem(track);
-    // Eski motor hâlâ eski saniyeyi üretiyor. UI akışına 0 göndererek
-    // başlık/kapak/süre üçü aynı anda sıfırlanır.
-    _positionCtrl.add(Duration.zero);
+    _publishMediaItem(_queue[target]);
     _broadcast();
     notifyListeners();
-    unawaited(_preloadArtwork(track));
   }
 
   Future<void> _commitAdvance({
@@ -1602,98 +1527,76 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     required int steps,
     required bool seekAbsorbed,
     required bool seekOnly,
-    required bool alreadySilenced,
-    required bool wasPlaying,
   }) async {
-    try {
-      if (_queue.isEmpty) {
-        _loading = false;
-        return;
-      }
+    if (_queue.isEmpty) {
+      _loading = false;
+      _broadcast();
+      notifyListeners();
+      return;
+    }
 
-      // Otomatik geçiş/shuffle sürüyorsa kısa bekler; uzun ağ işine bağlanmaz.
-      final waitDeadline =
-          DateTime.now().add(const Duration(milliseconds: 400));
-      while ((_advancing || _shuffleBusy) &&
-          DateTime.now().isBefore(waitDeadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+    // Otomatik geçiş/shuffle sürüyorsa kısa bekler; uzun ağ işine bağlanmaz.
+    final waitDeadline = DateTime.now().add(const Duration(milliseconds: 400));
+    while ((_advancing || _shuffleBusy) &&
+        DateTime.now().isBefore(waitDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
 
-      if (seekOnly) {
-        _invalidateInFlightPlayback();
-        await _player.seek(Duration.zero);
-        _loading = false;
-        _opening = false;
-        return;
-      }
+    if (seekOnly) {
+      _invalidateInFlightPlayback();
+      await _player.seek(Duration.zero);
+      _loading = false;
+      _opening = false;
+      _broadcast();
+      notifyListeners();
+      return;
+    }
 
-      var target = _advanceTargetIndex(
+    var target = _advanceTargetIndex(
+      base,
+      steps,
+      seekAbsorbed: seekAbsorbed,
+    );
+
+    // İleri yönde kuyruk sonu aşıldıysa öneri isteğini kısa süre bekler.
+    // Genişleme yetişmezse aynı parçayı sıfırlamak yerine çalmaya devam et.
+    final effective = seekAbsorbed ? steps + 1 : steps;
+    final queueEndRequested = base + effective >= _queue.length &&
+        _repeatMode != RepeatMode.all &&
+        _radioUsable;
+    if (queueEndRequested) {
+      await _extendRadio().timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+      target = _advanceTargetIndex(
         base,
         steps,
         seekAbsorbed: seekAbsorbed,
       );
+    }
 
-      // İleri yönde kuyruk sonu aşıldıysa öneri isteğini kısa süre bekler.
-      // Genişleme yetişmezse aynı parçayı sıfırlamak yerine çalmaya devam et.
-      final effective = seekAbsorbed ? steps + 1 : steps;
-      final queueEndRequested = base + effective >= _queue.length &&
-          _repeatMode != RepeatMode.all &&
-          _radioUsable;
-      if (queueEndRequested) {
-        await _extendRadio().timeout(
-          const Duration(seconds: 3),
-          onTimeout: () {},
-        );
-        target = _advanceTargetIndex(
-          base,
-          steps,
-          seekAbsorbed: seekAbsorbed,
-        );
-      }
-
-      if (target < 0) return;
-      // Önizleme _index'i hedefe çoktan taşıdı. Yalnızca kuyruk sonunda yeni
-      // öneri gelmediyse aynı parçayı sıfırlama; normal next'te mutlaka aç.
-      if (keepCurrentOnAdvance(
-        queueEndRequested: queueEndRequested,
-        targetEqualsCurrent: target == _index,
-        // Önizleme aktif motoru susturduysa _player.playing artık false'tur.
-        // Karar, dokunuş anındaki duruma göre verilmelidir.
-        playing: wasPlaying,
-      )) {
-        // Çok basamaklı kuyruk sonu geçişinde önizleme motoru durdurmuş olabilir;
-        // hedef parçayı yeniden açmadan sessiz kalmayı önle.
-        if (alreadySilenced) {
-          await _playAt(
-            target,
-            resumeAt: Duration.zero,
-            alreadySilenced: true,
-            fromAdvance: true,
-          );
-        } else {
-          _loading = false;
-        }
-        return;
-      }
-      if (target != _index) {
-        _invalidateInFlightPlayback();
-        _index = target;
-        _publishMediaItem(_queue[target]);
-      }
-      await _playAt(
-        target,
-        resumeAt: Duration.zero,
-        alreadySilenced: alreadySilenced,
-        fromAdvance: true,
-      );
-    } finally {
-      // Önizleme konumu yeni kaynak açılana kadar korunur. Kaynak açıldıktan
-      // sonra gerçek konumu tekrar yayınla; aksi halde eski saniye görünür.
-      _advancePreviewing = false;
-      if (!_forcePositionZero) _positionCtrl.add(_player.position);
+    if (target < 0) return;
+    // Önizleme _index'i hedefe çoktan taşıdı. Yalnızca kuyruk sonunda yeni
+    // öneri gelmediyse aynı parçayı sıfırlama; normal next'te mutlaka aç.
+    if (keepCurrentOnAdvance(
+      queueEndRequested: queueEndRequested,
+      targetEqualsCurrent: target == _index,
+      playing: _player.playing,
+    )) {
+      _loading = false;
+      _broadcast();
+      notifyListeners();
+      return;
+    }
+    if (target != _index) {
+      _invalidateInFlightPlayback();
+      _index = target;
+      _publishMediaItem(_queue[target]);
       _broadcast();
       notifyListeners();
     }
+    await _playAt(target, resumeAt: Duration.zero);
   }
 
   @override
@@ -1856,40 +1759,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Kapak dosyasını bir kez indirir ve medya oturumuna yerel URI verir.
-  /// Aktif parça ise başlık/görsel çiftinin aynı anda yenilenmesi için
-  /// MediaItem yeniden yayınlanır.
-  Future<void> _preloadArtwork(Track track) async {
-    final id = track.id;
-    final url = track.thumb;
-    if (id.isEmpty || url.isEmpty || _localArtwork.containsKey(id)) return;
-    final uri = await ArtworkCache.instance.cache(url);
-    if (uri == null) return;
-    _localArtwork[id] = uri;
-    if (_localArtwork.length > 120) {
-      _localArtwork.remove(_localArtwork.keys.first);
-    }
-    if (current?.id == id) {
-      _publishMediaItem(track);
-      _broadcast();
-      notifyListeners();
-    }
-  }
-
   Future<void> _preloadUpcoming() async {
-    // Kapak, ses tamponu kadar kritik: geçişte eski görsel kalmaması için
-    // aynı hedefler önceden indirilir.
-    for (final track in <Track>[
-      if (_index < _queue.length) _queue[_index],
-      if (_index > 0) _queue[_index - 1],
-      for (var offset = 1;
-          offset <= preloadLookahead(mobileData: YoutubeService.instance.mobileData) &&
-              _index + offset < _queue.length;
-          offset++)
-        _queue[_index + offset],
-    ]) {
-      unawaited(_preloadArtwork(track));
-    }
     // Mobil veride ileri hazırlık bir parçayla sınırlı; Wi-Fi'de iki parça.
     // Aktif parçanın ikinci kopyası ve önceki parça her iki profilde de hazır
     // tutulur: next() ve prev() aynı hızda çalışır.
@@ -1958,9 +1828,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         title: track.title,
         artist: track.artist,
         album: track.artist,
-        // Yerel kapak varsa kilit ekranı/bildirim anında güncellenir; uzak
-        // URI her geçişte yeniden indirildiği için eski görsel kalıyordu.
-        artUri: _localArtwork[track.id] ?? Uri.tryParse(track.thumb),
+        artUri: Uri.tryParse(track.thumb),
         duration: track.duration,
         // Arayüz/Android Auto bu alanlardan mod durumunu okuyabilir.
         extras: <String, dynamic>{
@@ -1971,11 +1839,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         },
       );
 
-  /// Yalnızca aktif parçayı yayınla. Kuyruk listesi yalnızca gerçekten
-  /// değiştiğinde gönderilir; her geçişte 200 öğeyi yeniden seri hale
-  /// getirmek bildirim/kapsül başlığını geciktiriyordu.
   void _publishMediaItem(Track track) {
     mediaItem.add(_toMediaItem(track));
+    _publishQueue();
   }
 
   /// Mod/kalite değişince MediaItem.extras ve playbackState'i yeniler.
@@ -1997,7 +1863,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     if (_error != null) return AudioProcessingState.error;
     // Bayat URI kurtarmasında motor eski kaynağı PLAYING raporlayabilir;
     // taze çözüm tamamlanana kadar medya oturumunu buffering göster.
-    if (_loading || _opening || _recovering || _advancePreviewing) {
+    if (_loading || _opening || _recovering) {
       return AudioProcessingState.buffering;
     }
     return switch (_player.status) {
@@ -2017,8 +1883,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         _loading ||
         _opening ||
         _advancing ||
-        _recovering ||
-        _advancePreviewing;
+        _recovering;
     if (active) {
       _inactivityTimer?.cancel();
       _inactivityTimer = null;
@@ -2035,8 +1900,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
         _loading ||
         _opening ||
         _advancing ||
-        _recovering ||
-        _advancePreviewing) {
+        _recovering) {
       return;
     }
     try {
@@ -2077,7 +1941,6 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
           !_loading &&
           !_opening &&
           !_recovering &&
-          !_advancePreviewing &&
           _error == null,
       updatePosition: _player.position,
       bufferedPosition: _player.buffered,
@@ -2120,20 +1983,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   @override
-  Future<void> skipToNext() {
-    debugPrint('CTNOTIF skipToNext');
-    return next();
-  }
+  Future<void> skipToNext() => next();
 
   @override
-  Future<void> skipToPrevious() {
-    debugPrint('CTNOTIF skipToPrevious');
-    return previous();
-  }
+  Future<void> skipToPrevious() => previous();
 
   @override
   Future<void> click([MediaButton button = MediaButton.media]) async {
-    debugPrint('CTNOTIF click $button');
     switch (button) {
       case MediaButton.media:
         await toggle();

@@ -1,7 +1,7 @@
 name: cloudtune
 description: CloudTune - açık kaynak, YouTube destekli müzik çalar.
 publish_to: "none"
-version: 3.0.87+288
+version: 3.0.88+289
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -13,7 +13,6 @@ dependencies:
   just_audio: ^0.10.6
   app_links: ^7.2.2
   cached_network_image: ^4.0.7
-  flutter_cache_manager: ^3.5.0
   http: ^1.6.0
   package_info_plus: ^10.2.1
   open_filex: ^4.7.0

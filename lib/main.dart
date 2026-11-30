@@ -24,7 +24,6 @@ import 'screens/room_page.dart';
 import 'ui/home_page.dart';
 
 Future<void> main() async {
-  debugPrint('CTMAIN main() started');
   WidgetsFlutterBinding.ensureInitialized();
 
   await Library.instance.init();
